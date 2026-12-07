@@ -1,15 +1,19 @@
 # AIClean
 
-Aplikasi desktop Windows (PySide6/Qt) untuk mengukur jejak yang ditinggalkan
-generator audio AI dan encoder lossy, lalu membersihkannya. Semua proses jalan
-offline di komputer sendiri: tidak ada unggahan, tidak ada layanan cloud.
+Aplikasi desktop Windows (PySide6/Qt) untuk mengukur dan merapikan artefak
+permukaan pada audio: batas dan lubang spektrum, noise floor, tekstur HF, grid
+onset, kanal stereo, dan tag kontainer. Artefak seperti ini biasa ditinggalkan
+encoder lossy dan sebagian proses generatif, tetapi mengukur dan merapikannya
+bukan penilaian asal-usul berkas. Semua proses jalan offline di komputer
+sendiri: tidak ada unggahan, tidak ada layanan cloud.
 
 Dua hal yang dilakukan engine:
 
 - **Analisis** — mengukur spektrum, noise floor, tekstur HF, grid onset, kanal
   stereo dan tag kontainer, lalu memberi dua skor: `skor artefak total` (semua
-  artefak, termasuk kerusakan codec) dan `skor artefak generator` (hanya jejak
-  yang mengarah ke model generatif).
+  artefak permukaan, termasuk kerusakan codec) dan `skor artefak generator`
+  (subset temuan permukaan yang paling sering berkorelasi dengan keluaran
+  generator — bukan klasifikasi asal-usul berkas).
 - **Perbaikan** — menjalankan lima processor, mengekspor ke format distribusi,
   lalu mengukur ulang berkas hasilnya dan menampilkan perbandingan
   sebelum/sesudah.
@@ -173,6 +177,15 @@ verdict sama untuk kedua skor:
 | 20 – 44,9 | ringan |
 | 45 – 69,9 | sedang |
 | ≥ 70 | kuat |
+
+Verdict adalah ringkasan artefak permukaan yang terukur, bukan bukti asal-usul
+audio. Sebuah berkas bisa berskor `bersih` tetapi tetap dikenali sebagai
+keluaran model generatif oleh detektor pihak lain, dan sebaliknya rekaman
+manusia bisa mendapat `ringan` hanya karena encoder lossy. Contoh terukur
+(Desember 2026): ekspor `wav16` dari trek yang dibuat model generatif mendapat
+`0,0 / bersih` di sini, tetapi 99% AI dengan 100% keyakinan model di
+detect.music. Jangan memakai verdict sebagai bukti bahwa sebuah lagu dibuat
+manusia atau AI.
 
 Setiap temuan menyertakan angka yang menghasilkannya (mis. bandwidth efektif,
 `hf_void_db`, `onset_cv`, korelasi stereo), jadi ambangnya bisa diperiksa dan
