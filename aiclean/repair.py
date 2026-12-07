@@ -472,14 +472,36 @@ def repair(x: np.ndarray, sr: int, analysis: dict, **opts) -> tuple[np.ndarray, 
     return y, actions
 
 
-def repair_file(src: str, dst: str, **opts) -> dict:
+def repair_file(src: str, dst: str | None = None, out_format: str = "wav24",
+                **opts) -> dict:
     o = dict(DEFAULTS)
     o.update({k: v for k, v in opts.items() if v is not None})
+
+    fmt_key = audio.format_key(out_format)
+    fmt = audio.FORMATS[fmt_key]
+    dst = audio.output_path(src, dst, fmt_key)
 
     x, sr, info = audio.load(src)
     before = analyze(x, sr, info)
     y, actions = repair(x, sr, before, **o)
-    audio.save(dst, y, sr, strip_metadata=True)
+
+    # ship it in a distribution format; the peak is re-checked afterwards
+    # because interpolation overshoots by a few hundredths of a dB
+    notes = [fmt["label"]]
+    if fmt["sample_rate"] != sr:
+        y = dsp.resample(y, sr, fmt["sample_rate"])
+        notes.append(f"resample {sr} -> {fmt['sample_rate']} Hz")
+    peak = float(np.max(np.abs(y))) if y.size else 0.0
+    target = 10.0 ** (float(o["target_peak_db"]) / 20.0)
+    if peak > target > 0:
+        y = y * (target / peak)
+        notes.append(f"peak diset ulang {o['target_peak_db']:+.1f} dBFS setelah resample")
+    actions.append(_action(
+        "export_format", "format keluaran", None, fmt_key,
+        ", ".join(notes) + "; ID3/Xing/encoder dan tag kontainer dikosongkan."))
+
+    audio.save(dst, y, fmt["sample_rate"], subtype=fmt["subtype"] or "PCM_24",
+               bitrate=fmt["bitrate"] or "320k", strip_metadata=True)
 
     if o["metadata"]:
         leftovers = audio.strip_all_metadata(dst)
@@ -500,5 +522,5 @@ def repair_file(src: str, dst: str, **opts) -> dict:
     y2, sr2, info2 = audio.load(dst)
     after = analyze(y2, sr2, info2)
     return {"before": before, "after": after, "actions": actions,
-            "source": src, "output": dst,
+            "source": src, "output": dst, "format": fmt_key,
             "features": {k: bool(o[k]) for k in FEATURE_LABELS}}
