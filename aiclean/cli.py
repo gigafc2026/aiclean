@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("repair", help="jalankan rantai perbaikan lalu analisis ulang")
     r.add_argument("file")
     r.add_argument("-o", "--output", metavar="PATH",
-                   help="file keluaran (default: <nama>.clean.wav)")
+                   help="file keluaran (default: <nama>.clean.<ext> sesuai format)")
     r.add_argument("--json", metavar="PATH", help="tulis hasil lengkap sebagai JSON")
     r.add_argument("--skip", action="append", default=[], metavar="FITUR",
                    choices=["spectral", "temporal", "dynamic", "stereo", "metadata",
@@ -87,15 +87,16 @@ def main(argv: list[str] | None = None) -> int:
         if not src.is_file():
             print(f"aiclean: file tidak ditemukan: {src}", file=sys.stderr)
             return 2
-        dst = Path(args.output) if args.output else Path(output_path(src, None, args.format))
-        dst.parent.mkdir(parents=True, exist_ok=True)
+        fmt = FORMATS[args.format]
+        dst = output_path(src, args.output, fmt["ext"])
+        Path(dst).parent.mkdir(parents=True, exist_ok=True)
         opts: dict = {"target_peak_db": args.peak}
         for name in args.skip:
             opts[{"room-tone": "room_tone"}.get(name, name)] = False
-        result = repair_file(str(src), str(dst), out_format=args.format, **opts)
+        result = repair_file(str(src), dst, out_format=args.format, **opts)
         print(analysis_report(result["before"]))
         print(comparison_report(result))
-        print(f"  Keluaran: {result['output']}  [{FORMATS[result['format']]['label']}]")
+        print(f"  Keluaran: {result['output']}  [{fmt['label']}]")
         if args.json:
             Path(args.json).parent.mkdir(parents=True, exist_ok=True)
             Path(args.json).write_text(
