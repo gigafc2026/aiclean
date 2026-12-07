@@ -239,18 +239,5 @@ def strip_all_metadata(path: str) -> list[str]:
     return found
 
 
-def strip_metadata_only(src: str, dst: str) -> None:
-    """Remux audio into a clean container without touching a single sample."""
-    ext = Path(dst).suffix.lower()
-    args = [ffmpeg_bin(), "-y", "-v", "error", "-i", src, "-map", "0:a:0", "-c:a", "copy",
-            "-map_metadata", "-1", "-fflags", "+bitexact"]
-    if ext == ".mp3":
-        args += ["-write_id3v1", "0", "-id3v2_version", "0"]
-    args += [dst]
-    code, _, err = _run(args)
-    if code != 0:
-        raise RuntimeError(err.strip()[:400])
-
-
 def write_json(path: str, payload: dict) -> None:
     Path(path).write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
