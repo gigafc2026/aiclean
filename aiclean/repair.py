@@ -487,10 +487,9 @@ def repair_file(src: str, dst: str | None = None, out_format: str = "wav24",
     # ship it in a distribution format; the peak is re-checked afterwards
     # because interpolation overshoots by a few hundredths of a dB
     notes = [fmt["label"]]
-    not_ = fmt["sample_rate"] != sr
-    if not_:
+    if fmt["sample_rate"] != sr:
         y = dsp.resample(y, sr, fmt["sample_rate"])
-    notes.append(f"resample {sr} -> {fmt['sample_rate']} Hz") if not_ else None
+        notes.append(f"resample {sr} -> {fmt['sample_rate']} Hz")
     peak = float(np.max(np.abs(y))) if y.size else 0.0
     target = 10.0 ** (float(o["target_peak_db"]) / 20.0)
     if peak > target > 0:
