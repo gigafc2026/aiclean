@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aiclean"
+version = "0.1.0"
+description = "Detect and remove AI-detection artifacts in audio files"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "soundfile>=0.12",
+    "imageio-ffmpeg>=0.4.9",
+    "PySide6>=6.6",
+]
+
+[project.scripts]
+aiclean = "aiclean.cli:main"
+
+[project.gui-scripts]
+aiclean-gui = "aiclean.gui:main"
+
+[tool.setuptools]
+packages = ["aiclean"]

@@ -1,0 +1,16 @@
+# dependensi & cache
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+*.spec
+
+# audio masukan / keluaran (besar, dan berkas uji bukan milik repo ini)
+input/
+out/
+*.wav
+*.mp3
+*.flac
+!docs/*.wav
