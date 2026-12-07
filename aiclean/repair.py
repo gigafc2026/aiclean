@@ -477,9 +477,8 @@ def repair_file(src: str, dst: str | None = None, out_format: str = "wav24",
     o = dict(DEFAULTS)
     o.update({k: v for k, v in opts.items() if v is not None})
 
-    fmt_key = audio.format_key(out_format)
-    fmt = audio.FORMATS[fmt_key]
-    dst = audio.output_path(src, dst, fmt_key)
+    fmt = audio.FORMATS[out_format]
+    dst = audio.output_path(src, dst, fmt["ext"])
 
     x, sr, info = audio.load(src)
     before = analyze(x, sr, info)
@@ -488,20 +487,20 @@ def repair_file(src: str, dst: str | None = None, out_format: str = "wav24",
     # ship it in a distribution format; the peak is re-checked afterwards
     # because interpolation overshoots by a few hundredths of a dB
     notes = [fmt["label"]]
-    if fmt["sample_rate"] != sr:
+    not_ = fmt["sample_rate"] != sr
+    if not_:
         y = dsp.resample(y, sr, fmt["sample_rate"])
-        notes.append(f"resample {sr} -> {fmt['sample_rate']} Hz")
+    notes.append(f"resample {sr} -> {fmt['sample_rate']} Hz") if not_ else None
     peak = float(np.max(np.abs(y))) if y.size else 0.0
     target = 10.0 ** (float(o["target_peak_db"]) / 20.0)
     if peak > target > 0:
         y = y * (target / peak)
         notes.append(f"peak diset ulang {o['target_peak_db']:+.1f} dBFS setelah resample")
     actions.append(_action(
-        "export_format", "format keluaran", None, fmt_key,
+        "export_format", "format keluaran", None, out_format,
         ", ".join(notes) + "; ID3/Xing/encoder dan tag kontainer dikosongkan."))
 
-    audio.save(dst, y, fmt["sample_rate"], subtype=fmt["subtype"] or "PCM_24",
-               bitrate=fmt["bitrate"] or "320k", strip_metadata=True)
+    audio.save(dst, y, fmt["sample_rate"], **fmt["save"])
 
     if o["metadata"]:
         leftovers = audio.strip_all_metadata(dst)
@@ -522,5 +521,5 @@ def repair_file(src: str, dst: str | None = None, out_format: str = "wav24",
     y2, sr2, info2 = audio.load(dst)
     after = analyze(y2, sr2, info2)
     return {"before": before, "after": after, "actions": actions,
-            "source": src, "output": dst, "format": fmt_key,
+            "source": src, "output": dst, "format": out_format,
             "features": {k: bool(o[k]) for k in FEATURE_LABELS}}
