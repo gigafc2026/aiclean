@@ -14,13 +14,14 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QFileDialog, QFrame, QGroupBox,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGroupBox,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QTabWidget, QTableWidget,
     QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from .analyze import analyze_file
+from .audio import FORMATS, FORMAT_CHOICES, output_path
 from .repair import repair_file
 from .report import LABELS, ORDER, _fmt
 
@@ -271,6 +272,23 @@ class MainWindow(QMainWindow):
         gl.addStretch(1)
         lay.addWidget(group)
 
+        fmt_group = QGroupBox("FORMAT KELUARAN")
+        fl2 = QHBoxLayout(fmt_group)
+        fl2.setContentsMargins(6, 4, 6, 4)
+        fl2.setSpacing(12)
+        self.format_combo = QComboBox()
+        for key in FORMAT_CHOICES:
+            self.format_combo.addItem(FORMATS[key]["label"], key)
+        self.format_combo.setToolTip(
+            "wav16 dan mp3 menyamakan format distribusi (44,1 kHz); "
+            "wav24 hanya untuk master.")
+        fmt_hint = QLabel("Metadata selalu dikosongkan.")
+        fmt_hint.setObjectName("sub")
+        fl2.addWidget(self.format_combo)
+        fl2.addWidget(fmt_hint)
+        fl2.addStretch(1)
+        lay.addWidget(fmt_group)
+
         self.tabs = QTabWidget()
 
         findings_page = QWidget()
@@ -326,6 +344,9 @@ class MainWindow(QMainWindow):
 
     def feature_opts(self) -> dict:
         return {key: cb.isChecked() for key, cb in self.checks.items()}
+
+    def output_format(self) -> str:
+        return str(self.format_combo.currentData() or "wav24")
 
     # -- file handling ------------------------------------------------------ #
     def choose_file(self) -> None:
@@ -447,17 +468,19 @@ class MainWindow(QMainWindow):
     def start_repair(self) -> None:
         if not self.src or self.analysis is None or self.worker is not None:
             return
-        stem = self.src.with_suffix("")
-        default = str(stem.parent / f"{stem.name}.clean.wav")
+        key = self.output_format()
+        fmt = FORMATS[key]
+        default = output_path(self.src, None, key)
         path, _ = QFileDialog.getSaveFileName(
             self, "Simpan hasil bersih sebagai", default,
-            "WAV 24-bit (*.wav);;FLAC 24-bit (*.flac);;MP3 320 kb/s (*.mp3)",
+            f"{fmt['label']} (*{fmt['ext']})",
         )
         if not path:
             return
         self.output = Path(path)
         opts = self.feature_opts()
         active = [k for k, v in opts.items() if v]
+        opts["out_format"] = key
         self.log_line("  processor aktif: " + (", ".join(active) if active else "tidak ada"))
         self.worker = RepairWorker(str(self.src), str(self.output), opts, self)
         self.worker.done.connect(self._on_repair_done)
@@ -472,6 +495,7 @@ class MainWindow(QMainWindow):
 
     def _apply_repair(self, result: dict) -> None:
         self.repair = result
+        self.output = Path(result["output"])
         after = result["after"]
         self.card_total.set_score(after["score"], after["verdict"])
         self.card_gen.set_score(after["generator_score"], after["generator_verdict"])
