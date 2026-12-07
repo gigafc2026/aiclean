@@ -1,0 +1,174 @@
+"""Text rendering: one analysis, and a before/after comparison."""
+
+from __future__ import annotations
+
+from typing import Any
+
+LABELS = {
+    "effective_bandwidth_hz": "Bandwidth efektif",
+    "cliff_db_per_khz": "Kemiringan cutoff",
+    "hf_void_db": "Lubang HF",
+    "hf_shelf_db": "Top end vs midband",
+    "noise_floor_dbfs": "Noise floor (frame sepi)",
+    "noise_flatness": "Flatness noise",
+    "digital_silence_ratio": "Senyap digital",
+    "silence_runs": "Blok senyap \u226550 ms",
+    "stereo_correlation": "Korelasi L/R",
+    "stereo_width_db": "Lebar stereo",
+    "hf_dynamics_db": "Dinamika 12-16 kHz",
+    "hf_tracking_db": "Tracking HF-mid",
+    "onset_rate_per_min": "Onset per menit",
+    "onset_cv": "CV jarak onset",
+    "grid_lock": "Kunci grid",
+    "peak_dbfs": "Peak",
+    "rms_dbfs": "RMS",
+    "crest_db": "Crest factor",
+    "clip_ratio": "Sample clipping",
+    "dc_offset": "DC offset",
+    "watermark_tones": "Nada watermark",
+}
+
+ORDER = [
+    "effective_bandwidth_hz", "cliff_db_per_khz", "hf_void_db", "hf_shelf_db",
+    "noise_floor_dbfs", "noise_flatness", "digital_silence_ratio", "silence_runs",
+    "stereo_correlation", "stereo_width_db", "hf_dynamics_db", "hf_tracking_db",
+    "onset_rate_per_min", "onset_cv", "grid_lock", "peak_dbfs", "rms_dbfs",
+    "crest_db", "clip_ratio", "dc_offset", "watermark_tones",
+]
+
+UNITS = {
+    "effective_bandwidth_hz": "Hz",
+    "cliff_db_per_khz": "dB/kHz",
+    "hf_void_db": "dB",
+    "hf_shelf_db": "dB",
+    "noise_floor_dbfs": "dBFS",
+    "stereo_width_db": "dB",
+    "hf_dynamics_db": "dB",
+    "hf_tracking_db": "dB",
+    "peak_dbfs": "dBFS",
+    "rms_dbfs": "dBFS",
+    "crest_db": "dB",
+}
+
+
+def _fmt(key: str, value: Any) -> str:
+    if value is None:
+        return "n/a"
+    if isinstance(value, list):
+        if not value:
+            return "tidak ada"
+        return ", ".join(f"{t['freq_hz']:.0f}" for t in value) + " Hz"
+    if key in {"digital_silence_ratio", "clip_ratio"}:
+        return f"{value * 100:.3f} %"
+    if isinstance(value, float):
+        unit = UNITS.get(key, "")
+        return f"{value:,.2f} {unit}".strip()
+    return f"{value} {UNITS.get(key, '')}".strip()
+
+
+def bar(score: float, width: int = 24) -> str:
+    filled = int(round(score / 100.0 * width))
+    return "\u2588" * filled + "\u00b7" * (width - filled)
+
+
+def analysis_report(a: dict[str, Any]) -> str:
+    media = a.get("media") or {}
+    m = a["metrics"]
+    out: list[str] = []
+    out.append("=" * 74)
+    out.append("ANALISIS ARTEFAK")
+    out.append("=" * 74)
+    out.append(f"  Berkas      : {a.get('file') or '?'}")
+    if media:
+        br = media.get("bitrate_kbps")
+        out.append(
+            f"  Format      : {media.get('codec', '?')}"
+            + (f" {br:.0f} kb/s" if br else "")
+            + f", {m['sample_rate']} Hz, {m['channels']} kanal, {m['duration_s']:.1f} s"
+        )
+        tags = media.get("tags") or {}
+        if tags:
+            shown = ", ".join(f"{k}={v}" for k, v in list(tags.items())[:4])
+            out.append(f"  Tag         : {shown}")
+    out.append("")
+    out.append("  METRIK SINYAL")
+    for key in ORDER:
+        if key not in m:
+            continue
+        out.append(f"    {LABELS.get(key, key):<26}: {_fmt(key, m[key])}")
+    out.append("")
+    out.append("  SKOR")
+    out.append(f"    Artefak total     : {a['score']:5.1f}/100  {bar(a['score'])}  {a['verdict']}")
+    out.append(f"    Artefak generator : {a['generator_score']:5.1f}/100  {bar(a['generator_score'])}  {a['generator_verdict']}")
+    out.append("")
+    if a["findings"]:
+        out.append("  TEMUAN")
+        for f in a["findings"]:
+            origin = {
+                "generator": "AKAR-GENERATOR",
+                "codec": "codec/encoding",
+                "mastering": "mastering",
+            }.get(f["origin"], f["origin"])
+            out.append(
+                f"    [{origin:<14}] {f['label']}  "
+                f"(bobot {f['severity']*f['weight']:.2f})"
+            )
+            for line in _wrap(f["detail"], 62):
+                out.append(f"        {line}")
+    else:
+        out.append("  TEMUAN: tidak ada artefak di atas ambang.")
+    out.append("=" * 74)
+    return "\n".join(out)
+
+
+def _wrap(text: str, width: int) -> list[str]:
+    words, lines, cur = text.split(), [], ""
+    for w in words:
+        if len(cur) + len(w) + 1 > width:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = f"{cur} {w}".strip()
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def comparison_report(r: dict[str, Any]) -> str:
+    b, a = r["before"], r["after"]
+    bm, am = b["metrics"], a["metrics"]
+    out = ["", "PERBANDINGAN SEBELUM / SESUDAH", "-" * 74,
+           f"  {'METRIK':<26} {'SEBELUM':>13} {'SESUDAH':>13}   {'\u0394':>10}"]
+    delta_keys = [
+        "effective_bandwidth_hz", "cliff_db_per_khz", "hf_void_db", "hf_shelf_db",
+        "noise_floor_dbfs", "digital_silence_ratio", "stereo_correlation",
+        "hf_dynamics_db", "hf_tracking_db", "peak_dbfs", "rms_dbfs", "crest_db",
+    ]
+    for key in delta_keys:
+        if key not in bm or key not in am:
+            continue
+        bv, av = bm.get(key), am.get(key)
+        if bv is None or av is None:
+            continue
+        d = av - bv
+        if key in {"digital_silence_ratio"}:
+            bstr, astr, dstr = f"{bv*100:.3f} %", f"{av*100:.3f} %", f"{d*100:+.3f} %"
+        else:
+            bstr, astr, dstr = f"{bv:,.2f}", f"{av:,.2f}", f"{d:+,.2f}"
+        out.append(f"  {LABELS.get(key, key):<26} {bstr:>13} {astr:>13}   {dstr:>10}")
+    out.append("")
+    out.append(f"  Skor artefak total     : {b['score']:.1f}  ->  {a['score']:.1f}"
+               f"   ({a['score']-b['score']:+.1f})")
+    out.append(f"  Skor artefak generator : {b['generator_score']:.1f}  ->  {a['generator_score']:.1f}"
+               f"   ({a['generator_score']-b['generator_score']:+.1f})")
+    out.append("")
+    if r["actions"]:
+        out.append("  LANGKAH PERBAIKAN")
+        for i, act in enumerate(r["actions"], 1):
+            out.append(f"    {i}. {act['step']}")
+            for line in _wrap(act["detail"], 64):
+                out.append(f"       {line}")
+    else:
+        out.append("  LANGKAH PERBAIKAN: tidak ada yang perlu diperbaiki.")
+    out.append("-" * 74)
+    return "\n".join(out)
