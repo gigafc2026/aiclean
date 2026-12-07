@@ -12,7 +12,7 @@ LABELS = {
     "noise_floor_dbfs": "Noise floor (frame sepi)",
     "noise_flatness": "Flatness noise",
     "digital_silence_ratio": "Senyap digital",
-    "silence_runs": "Blok senyap \u226550 ms",
+    "silence_runs": "Blok senyap ≥50 ms",
     "stereo_correlation": "Korelasi L/R",
     "stereo_width_db": "Lebar stereo",
     "hf_dynamics_db": "Dinamika 12-16 kHz",
@@ -68,7 +68,7 @@ def _fmt(key: str, value: Any) -> str:
 
 def bar(score: float, width: int = 24) -> str:
     filled = int(round(score / 100.0 * width))
-    return "\u2588" * filled + "\u00b7" * (width - filled)
+    return "█" * filled + "·" * (width - filled)
 
 
 def analysis_report(a: dict[str, Any]) -> str:
@@ -138,7 +138,7 @@ def comparison_report(r: dict[str, Any]) -> str:
     b, a = r["before"], r["after"]
     bm, am = b["metrics"], a["metrics"]
     out = ["", "PERBANDINGAN SEBELUM / SESUDAH", "-" * 74,
-           f"  {'METRIK':<26} {'SEBELUM':>13} {'SESUDAH':>13}   {'\u0394':>10}"]
+           f"  {'METRIK':<26} {'SEBELUM':>13} {'SESUDAH':>13}   {'Δ':>10}"]
     delta_keys = [
         "effective_bandwidth_hz", "cliff_db_per_khz", "hf_void_db", "hf_shelf_db",
         "noise_floor_dbfs", "digital_silence_ratio", "stereo_correlation",
