@@ -9,7 +9,7 @@ Two scores come out of this module:
     Only the artifacts that point at a generative model (vocoder HF void,
     watermark tones, digital silence, duplicated channels, over-smoothed HF,
     machine-perfect event grid). This is the one that maps onto "would a
-detector flag this as AI".
+    detector flag this as AI".
 
 Everything is measured, nothing is guessed: every finding carries the number
 that produced it so you can argue with the threshold.
