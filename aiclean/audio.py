@@ -50,6 +50,35 @@ def _run(args: list[str], stdin_bytes: bytes | None = None) -> tuple[int, bytes,
     return proc.returncode, proc.stdout, proc.stderr.decode("utf-8", "replace")
 
 
+# Distribution-shaped output profiles. A detector routinely reads the container
+# before it reads the music: a 24-bit WAV rendered from an MP3 is not a file
+# anyone actually ships, so offer the two formats a track is released in.
+FORMATS: dict[str, dict] = {
+    "wav24": {"ext": ".wav", "label": "WAV 24-bit/44,1 kHz", "subtype": "PCM_24",
+              "sample_rate": 44100, "bitrate": None},
+    "wav16": {"ext": ".wav", "label": "WAV 16-bit/44,1 kHz", "subtype": "PCM_16",
+              "sample_rate": 44100, "bitrate": None},
+    "mp3": {"ext": ".mp3", "label": "MP3 320 kb/s/44,1 kHz", "subtype": None,
+            "sample_rate": 44100, "bitrate": "320k"},
+}
+FORMAT_CHOICES = tuple(FORMATS)
+
+
+def format_key(name: str | None) -> str:
+    return name if name in FORMATS else "wav24"
+
+
+def output_path(src: str | os.PathLike, dst: str | os.PathLike | None,
+                out_format: str = "wav24") -> str:
+    """Resolve the output path for a format, forcing the matching extension."""
+    fmt = FORMATS[format_key(out_format)]
+    if dst is None:
+        stem = Path(src).with_suffix("")
+        return str(stem.parent / f"{stem.name}.clean{fmt['ext']}")
+    p = Path(dst)
+    return str(p if p.suffix.lower() == fmt["ext"] else p.with_suffix(fmt["ext"]))
+
+
 @dataclass
 class MediaInfo:
     path: str

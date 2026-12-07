@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import __version__
 from .analyze import analyze_file
+from .audio import FORMATS, output_path
 from .report import analysis_report, comparison_report
 from .repair import repair_file
 
@@ -26,11 +27,6 @@ def _clean(payload):
     if isinstance(payload, float):
         return round(payload, 4)
     return payload
-
-
-def _default_output(src: Path) -> Path:
-    stem = src.with_suffix("")
-    return stem.parent / f"{stem.name}.clean.wav"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -59,6 +55,12 @@ def build_parser() -> argparse.ArgumentParser:
                         "dynamic, stereo, metadata, extend, room-tone")
     r.add_argument("--peak", type=float, default=-1.0, metavar="DBFS",
                    help="target peak akhir (default -1.0)")
+    r.add_argument(
+        "--format", choices=list(FORMATS), default="wav24", metavar="PROFIL",
+        help="format keluaran: wav24 (master), wav16 (16-bit/44,1 kHz) atau "
+             "mp3 (320 kb/s) — wav16 dan mp3 menyamakan format distribusi "
+             "(default: wav24)",
+    )
     return p
 
 
@@ -85,15 +87,15 @@ def main(argv: list[str] | None = None) -> int:
         if not src.is_file():
             print(f"aiclean: file tidak ditemukan: {src}", file=sys.stderr)
             return 2
-        dst = Path(args.output) if args.output else _default_output(src)
+        dst = Path(args.output) if args.output else Path(output_path(src, None, args.format))
         dst.parent.mkdir(parents=True, exist_ok=True)
         opts: dict = {"target_peak_db": args.peak}
         for name in args.skip:
             opts[{"room-tone": "room_tone"}.get(name, name)] = False
-        result = repair_file(str(src), str(dst), **opts)
+        result = repair_file(str(src), str(dst), out_format=args.format, **opts)
         print(analysis_report(result["before"]))
         print(comparison_report(result))
-        print(f"  Keluaran: {dst}")
+        print(f"  Keluaran: {result['output']}  [{FORMATS[result['format']]['label']}]")
         if args.json:
             Path(args.json).parent.mkdir(parents=True, exist_ok=True)
             Path(args.json).write_text(
