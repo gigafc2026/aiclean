@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from .analyze import analyze_file
-from .audio import FORMATS, FORMAT_CHOICES, output_path
+from .audio import FORMATS, output_path
 from .repair import repair_file
 from .report import LABELS, ORDER, _fmt
 
@@ -277,7 +277,7 @@ class MainWindow(QMainWindow):
         fl2.setContentsMargins(6, 4, 6, 4)
         fl2.setSpacing(12)
         self.format_combo = QComboBox()
-        for key in FORMAT_CHOICES:
+        for key in FORMATS:
             self.format_combo.addItem(FORMATS[key]["label"], key)
         self.format_combo.setToolTip(
             "wav16 dan mp3 menyamakan format distribusi (44,1 kHz); "
@@ -346,7 +346,7 @@ class MainWindow(QMainWindow):
         return {key: cb.isChecked() for key, cb in self.checks.items()}
 
     def output_format(self) -> str:
-        return str(self.format_combo.currentData() or "wav24")
+        return str(self.format_combo.currentData())
 
     # -- file handling ------------------------------------------------------ #
     def choose_file(self) -> None:
@@ -470,7 +470,7 @@ class MainWindow(QMainWindow):
             return
         key = self.output_format()
         fmt = FORMATS[key]
-        default = output_path(self.src, None, key)
+        default = output_path(self.src, None, fmt["ext"])
         path, _ = QFileDialog.getSaveFileName(
             self, "Simpan hasil bersih sebagai", default,
             f"{fmt['label']} (*{fmt['ext']})",
