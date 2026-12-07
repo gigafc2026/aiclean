@@ -53,30 +53,24 @@ def _run(args: list[str], stdin_bytes: bytes | None = None) -> tuple[int, bytes,
 # Distribution-shaped output profiles. A detector routinely reads the container
 # before it reads the music: a 24-bit WAV rendered from an MP3 is not a file
 # anyone actually ships, so offer the two formats a track is released in.
+# ``save`` holds the keyword arguments for save() below.
 FORMATS: dict[str, dict] = {
-    "wav24": {"ext": ".wav", "label": "WAV 24-bit/44,1 kHz", "subtype": "PCM_24",
-              "sample_rate": 44100, "bitrate": None},
-    "wav16": {"ext": ".wav", "label": "WAV 16-bit/44,1 kHz", "subtype": "PCM_16",
-              "sample_rate": 44100, "bitrate": None},
-    "mp3": {"ext": ".mp3", "label": "MP3 320 kb/s/44,1 kHz", "subtype": None,
-            "sample_rate": 44100, "bitrate": "320k"},
+    "wav24": {"ext": ".wav", "label": "WAV 24-bit/44,1 kHz", "sample_rate": 44100,
+              "save": {"subtype": "PCM_24"}},
+    "wav16": {"ext": ".wav", "label": "WAV 16-bit/44,1 kHz", "sample_rate": 44100,
+              "save": {"subtype": "PCM_16"}},
+    "mp3": {"ext": ".mp3", "label": "MP3 320 kb/s/44,1 kHz", "sample_rate": 44100,
+            "save": {"bitrate": "320k"}},
 }
-FORMAT_CHOICES = tuple(FORMATS)
 
 
-def format_key(name: str | None) -> str:
-    return name if name in FORMATS else "wav24"
-
-
-def output_path(src: str | os.PathLike, dst: str | os.PathLike | None,
-                out_format: str = "wav24") -> str:
+def output_path(src: str | os.PathLike, dst: str | os.PathLike | None, ext: str) -> str:
     """Resolve the output path for a format, forcing the matching extension."""
-    fmt = FORMATS[format_key(out_format)]
     if dst is None:
         stem = Path(src).with_suffix("")
-        return str(stem.parent / f"{stem.name}.clean{fmt['ext']}")
+        return str(stem.parent / f"{stem.name}.clean{ext}")
     p = Path(dst)
-    return str(p if p.suffix.lower() == fmt["ext"] else p.with_suffix(fmt["ext"]))
+    return str(p if p.suffix.lower() == ext else p.with_suffix(ext))
 
 
 @dataclass
@@ -182,8 +176,8 @@ def load(path: str | os.PathLike) -> tuple[np.ndarray, int, MediaInfo]:
     return x, sr, info
 
 
-def save(path: str | os.PathLike, x: np.ndarray, sr: int, *, bitrate: str = "320k",
-         subtype: str = "PCM_24", strip_metadata: bool = True) -> None:
+def save(path: str | os.PathLike, x: np.ndarray, sr: int, *,
+         subtype: str = "PCM_24", bitrate: str = "320k") -> None:
     """Write WAV/FLAC directly; anything else via ffmpeg (MP3, M4A, OGG...).
 
     Metadata is stripped on purpose: generator tags and C2PA-style container
@@ -215,10 +209,9 @@ def save(path: str | os.PathLike, x: np.ndarray, sr: int, *, bitrate: str = "320
             args += ["-c:a", "aac", "-b:a", bitrate]
         elif ext == ".ogg":
             args += ["-c:a", "libvorbis", "-q:a", "8"]
-        if strip_metadata:
-            args += ["-map_metadata", "-1", "-fflags", "+bitexact"]
-            if ext == ".mp3":
-                args += ["-write_id3v1", "0", "-id3v2_version", "0", "-write_xing", "0"]
+        args += ["-map_metadata", "-1", "-fflags", "+bitexact"]
+        if ext == ".mp3":
+            args += ["-write_id3v1", "0", "-id3v2_version", "0", "-write_xing", "0"]
         args += [path]
         code, _, err = _run(args)
         if code != 0:
