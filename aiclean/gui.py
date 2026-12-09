@@ -36,7 +36,8 @@ AUDIO_FILTER = (
 COMPARE_KEYS = [
     "effective_bandwidth_hz", "cliff_db_per_khz", "hf_void_db", "hf_shelf_db",
     "noise_floor_dbfs", "digital_silence_ratio", "stereo_correlation",
-    "hf_dynamics_db", "hf_tracking_db", "peak_dbfs", "rms_dbfs", "crest_db",
+    "hf_dynamics_db", "hf_tracking_db", "peak_dbfs", "true_peak_dbtp", "lufs_i",
+    "rms_dbfs", "crest_db",
 ]
 
 ORIGIN_ID = {
@@ -180,7 +181,7 @@ def _table() -> QTableWidget:
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle(f"{APP_NAME} — pembersih artefak deteksi AI")
+        self.setWindowTitle(f"{APP_NAME} — pembersih artefak permukaan audio")
         self.resize(1120, 820)
         self.setMinimumSize(900, 640)
         self.setAcceptDrops(True)
@@ -206,7 +207,7 @@ class MainWindow(QMainWindow):
         titles = QVBoxLayout()
         t = QLabel(APP_NAME)
         t.setObjectName("title")
-        s = QLabel("Deteksi metrik artefak generator AI, lalu bersihkan — "
+        s = QLabel("Mengukur dan merapikan artefak permukaan audio — "
                    "sepenuhnya offline, di komputer ini.")
         s.setObjectName("sub")
         titles.addWidget(t)
@@ -238,14 +239,23 @@ class MainWindow(QMainWindow):
 
         scores = QHBoxLayout()
         scores.setSpacing(14)
-        self.card_total = ScoreCard("Skor artefak total",
+        self.card_total = ScoreCard("Skor artefak permukaan",
                                     "Semua artefak yang terukur, termasuk kerusakan codec.")
-        self.card_gen = ScoreCard("Skor artefak generator",
-                                  "Hanya jejak generator: watermark, senyap digital, "
-                                  "kanal duplikat, HF terlalu halus.")
+        self.card_gen = ScoreCard("Artefak generator (indikatif)",
+                                  "Petunjuk saja: watermark, senyap digital, kanal "
+                                  "duplikat, HF terlalu halus — bukan klasifikasi "
+                                  "asal-usul.")
         scores.addWidget(self.card_total)
         scores.addWidget(self.card_gen)
         lay.addLayout(scores)
+
+        # Same wording as the README: a verdict summarises measured surface
+        # artifacts. It does not say who or what made the audio.
+        self.warn = QLabel("Verdict = ringkasan artefak permukaan yang terukur, "
+                           "bukan bukti audio dibuat manusia atau AI.")
+        self.warn.setObjectName("sub")
+        self.warn.setWordWrap(True)
+        lay.addWidget(self.warn)
 
         group = QGroupBox("PEMROSESAN")
         gl = QHBoxLayout(group)
@@ -422,12 +432,14 @@ class MainWindow(QMainWindow):
             f"RMS {m['rms_dbfs']:.2f} dBFS · {m['duration_s']:.1f} s"
         )
         self.log_line(
-            f"  skor total {result['score']:.1f} ({result['verdict']}), "
-            f"generator {result['generator_score']:.1f} ({result['generator_verdict']})"
+            f"  artefak permukaan {result['score']:.1f} ({result['verdict']}), "
+            f"generator indikatif {result['generator_score']:.1f} "
+            f"({result['generator_verdict']})"
         )
         self.log_line(f"  {len(result['findings'])} temuan")
         self.statusBar().showMessage(
-            f"Selesai: skor artefak {result['score']:.1f} · generator {result['generator_score']:.1f}"
+            f"Selesai: artefak permukaan {result['score']:.1f} · "
+            f"generator (indikatif) {result['generator_score']:.1f}"
         )
 
     def _fill_findings(self, findings: list[dict]) -> None:
@@ -505,8 +517,9 @@ class MainWindow(QMainWindow):
         for act in result["actions"]:
             self.log_line(f"  · {act['step']}: {act['detail']}")
         self.log_line(
-            f"  skor {result['before']['score']:.1f} → {after['score']:.1f} · "
-            f"generator {result['before']['generator_score']:.1f} → {after['generator_score']:.1f}"
+            f"  artefak permukaan {result['before']['score']:.1f} → {after['score']:.1f} · "
+            f"generator indikatif {result['before']['generator_score']:.1f} → "
+            f"{after['generator_score']:.1f}"
         )
         self.statusBar().showMessage(f"Bersih. Disimpan ke {result['output']}")
         self._ask_open_folder()
@@ -536,7 +549,7 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _better(key: str, delta: float) -> bool:
         if key in {"effective_bandwidth_hz", "stereo_correlation", "hf_dynamics_db",
-                   "hf_tracking_db", "crest_db"}:
+                   "hf_tracking_db", "crest_db", "lufs_i"}:
             return delta >= 0
         return delta <= 0
 
