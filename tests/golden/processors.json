@@ -1,0 +1,110 @@
+{
+  "_tolerances": {
+    "effective_bandwidth_hz": 80.0,
+    "hf_void_db": 1.0,
+    "digital_silence_ratio": 0.003,
+    "onset_cv": 0.002,
+    "grid_lock": 0.02,
+    "stereo_correlation": 0.01,
+    "crest_db": 0.05,
+    "true_peak_dbtp": 0.1,
+    "lufs_i": 0.1,
+    "score": 0.2
+  },
+  "hf_void": {
+    "steps": [
+      "spectral_bandwidth",
+      "normalize"
+    ],
+    "metrics": {
+      "effective_bandwidth_hz": 15019.4,
+      "hf_void_db": 64.9,
+      "digital_silence_ratio": 0.0,
+      "onset_cv": 0.0,
+      "grid_lock": 0.0,
+      "stereo_correlation": 0.7846,
+      "crest_db": 9.68,
+      "true_peak_dbtp": -4.11,
+      "lufs_i": -11.65
+    },
+    "score": 39.2,
+    "generator_score": 0.0
+  },
+  "digital_silence": {
+    "steps": [
+      "spectral_texture",
+      "spectral_room_tone",
+      "normalize"
+    ],
+    "metrics": {
+      "effective_bandwidth_hz": 22050.0,
+      "hf_void_db": 0.0,
+      "digital_silence_ratio": 0.00905,
+      "onset_cv": 0.0,
+      "grid_lock": 0.0,
+      "stereo_correlation": 0.7844,
+      "crest_db": 9.9,
+      "true_peak_dbtp": -4.08,
+      "lufs_i": -11.58
+    },
+    "score": 55.7,
+    "generator_score": 55.7
+  },
+  "machine_grid": {
+    "steps": [
+      "temporal_shift",
+      "normalize"
+    ],
+    "metrics": {
+      "effective_bandwidth_hz": 22050.0,
+      "hf_void_db": 0.0,
+      "digital_silence_ratio": 0.00101,
+      "onset_cv": 0.024,
+      "grid_lock": 0.478,
+      "stereo_correlation": 0.9989,
+      "crest_db": 19.86,
+      "true_peak_dbtp": -2.94,
+      "lufs_i": -20.04
+    },
+    "score": 78.4,
+    "generator_score": 78.4
+  },
+  "stereo_duplicate": {
+    "steps": [
+      "stereo_field",
+      "normalize"
+    ],
+    "metrics": {
+      "effective_bandwidth_hz": 22050.0,
+      "hf_void_db": 0.0,
+      "digital_silence_ratio": 0.0,
+      "onset_cv": 0.0,
+      "grid_lock": 0.0,
+      "stereo_correlation": 0.5702,
+      "crest_db": 10.93,
+      "true_peak_dbtp": -1.0,
+      "lufs_i": -9.88
+    },
+    "score": 56.7,
+    "generator_score": 56.7
+  },
+  "dynamic_range": {
+    "steps": [
+      "dynamic_range",
+      "normalize"
+    ],
+    "metrics": {
+      "effective_bandwidth_hz": 22050.0,
+      "hf_void_db": 0.0,
+      "digital_silence_ratio": 0.0,
+      "onset_cv": 0.0,
+      "grid_lock": 0.0,
+      "stereo_correlation": 0.7845,
+      "crest_db": 9.97,
+      "true_peak_dbtp": -3.43,
+      "lufs_i": -11.14
+    },
+    "score": 47.5,
+    "generator_score": 47.5
+  }
+}
