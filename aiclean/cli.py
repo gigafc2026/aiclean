@@ -53,8 +53,9 @@ def build_parser() -> argparse.ArgumentParser:
                             "extend", "room-tone"],
                    help="matikan satu processor (boleh diulang): spectral, temporal, "
                         "dynamic, stereo, metadata, extend, room-tone")
-    r.add_argument("--peak", type=float, default=-1.0, metavar="DBFS",
-                   help="target peak akhir (default -1.0)")
+    r.add_argument("--peak", type=float, default=-1.0, metavar="DBTP",
+                   help="target true peak akhir, diukur 4x oversampling "
+                        "(default -1.0)")
     r.add_argument(
         "--format", choices=list(FORMATS), default="wav24", metavar="PROFIL",
         help="format keluaran: wav24 (master), wav16 (16-bit/44,1 kHz) atau "

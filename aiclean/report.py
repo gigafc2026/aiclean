@@ -6,6 +6,7 @@ from typing import Any
 
 LABELS = {
     "effective_bandwidth_hz": "Bandwidth efektif",
+    "codec_expected_bandwidth_hz": "Cutoff baseline codec",
     "cliff_db_per_khz": "Kemiringan cutoff",
     "hf_void_db": "Lubang HF",
     "hf_shelf_db": "Top end vs midband",
@@ -20,7 +21,9 @@ LABELS = {
     "onset_rate_per_min": "Onset per menit",
     "onset_cv": "CV jarak onset",
     "grid_lock": "Kunci grid",
-    "peak_dbfs": "Peak",
+    "peak_dbfs": "Peak (per-sample)",
+    "true_peak_dbtp": "True peak",
+    "lufs_i": "Loudness integrated",
     "rms_dbfs": "RMS",
     "crest_db": "Crest factor",
     "clip_ratio": "Sample clipping",
@@ -29,15 +32,18 @@ LABELS = {
 }
 
 ORDER = [
-    "effective_bandwidth_hz", "cliff_db_per_khz", "hf_void_db", "hf_shelf_db",
+    "effective_bandwidth_hz", "codec_expected_bandwidth_hz", "cliff_db_per_khz",
+    "hf_void_db", "hf_shelf_db",
     "noise_floor_dbfs", "noise_flatness", "digital_silence_ratio", "silence_runs",
     "stereo_correlation", "stereo_width_db", "hf_dynamics_db", "hf_tracking_db",
-    "onset_rate_per_min", "onset_cv", "grid_lock", "peak_dbfs", "rms_dbfs",
+    "onset_rate_per_min", "onset_cv", "grid_lock", "peak_dbfs",
+    "true_peak_dbtp", "lufs_i", "rms_dbfs",
     "crest_db", "clip_ratio", "dc_offset", "watermark_tones",
 ]
 
 UNITS = {
     "effective_bandwidth_hz": "Hz",
+    "codec_expected_bandwidth_hz": "Hz",
     "cliff_db_per_khz": "dB/kHz",
     "hf_void_db": "dB",
     "hf_shelf_db": "dB",
@@ -46,6 +52,8 @@ UNITS = {
     "hf_dynamics_db": "dB",
     "hf_tracking_db": "dB",
     "peak_dbfs": "dBFS",
+    "true_peak_dbtp": "dBTP",
+    "lufs_i": "LUFS",
     "rms_dbfs": "dBFS",
     "crest_db": "dB",
 }
@@ -142,7 +150,8 @@ def comparison_report(r: dict[str, Any]) -> str:
     delta_keys = [
         "effective_bandwidth_hz", "cliff_db_per_khz", "hf_void_db", "hf_shelf_db",
         "noise_floor_dbfs", "digital_silence_ratio", "stereo_correlation",
-        "hf_dynamics_db", "hf_tracking_db", "peak_dbfs", "rms_dbfs", "crest_db",
+        "hf_dynamics_db", "hf_tracking_db", "peak_dbfs", "true_peak_dbtp",
+        "lufs_i", "rms_dbfs", "crest_db",
     ]
     for key in delta_keys:
         if key not in bm or key not in am:

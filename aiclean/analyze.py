@@ -8,8 +8,15 @@ Two scores come out of this module:
 ``generator_score``
     Only the artifacts that point at a generative model (vocoder HF void,
     watermark tones, digital silence, duplicated channels, over-smoothed HF,
-    machine-perfect event grid). This is the one that maps onto "would a
-    detector flag this as AI".
+    machine-perfect event grid).
+
+Neither score says where the audio came from. ``score`` is a summary of
+measurable surface artifacts; it is not evidence of human or AI authorship.
+
+Codec findings are measured against a baseline: the same audio re-encoded at
+the source's own codec and bitrate. A 192 kb/s MP3 stops at ~18 kHz whatever is
+inside it, so that cutoff is reported only when the file is duller than the
+codec that produced it would be by itself.
 
 Everything is measured, nothing is guessed: every finding carries the number
 that produced it so you can argue with the threshold.
@@ -17,12 +24,14 @@ that produced it so you can argue with the threshold.
 
 from __future__ import annotations
 
+import os
+import tempfile
 from typing import Any
 
 import numpy as np
 from scipy.ndimage import median_filter, uniform_filter1d
 
-from . import audio, dsp
+from . import audio, dsp, loudness
 
 N_FFT = 4096
 HOP = 1024
@@ -223,6 +232,121 @@ def _onsets(mono: np.ndarray, sr: int) -> tuple[float, float, float]:
 
 
 # --------------------------------------------------------------------------- #
+# codec baseline
+# --------------------------------------------------------------------------- #
+# A lossy encoder drops everything above a cutoff it picks from the bitrate.
+# That cutoff belongs to the container, not to the music, so it is only an
+# artifact when the file is duller than the same encoder would be.
+BITRATE_LADDER = (96, 112, 128, 160, 192, 224, 256, 320)
+LOSSY_EXTS = (("mp3", ".mp3"), ("aac", ".m4a"), ("vorbis", ".ogg"))
+
+
+def _spectral_edge(mono: np.ndarray, sr: int, n_fft: int = N_FFT,
+                   hop: int = HOP) -> dict:
+    """Bandwidth, cutoff slope, HF void and shelf from the loudest frames.
+
+    One function for both the file and its baseline, so the two numbers are
+    measured identically; comparing them any other way would be meaningless.
+    """
+    mean_power, freqs, total_db, band_db = _frame_bands(mono, sr, n_fft, hop)
+    bin_hz = float(freqs[1] - freqs[0])
+    # Bandwidth has to be measured where there is signal. On sparse material a
+    # long-term average is dominated by decays and silence, which lifts the
+    # apparent floor above the cutoff and hides the brickwall entirely.
+    active_cut = float(np.percentile(total_db, 55))
+    active_idx = np.where(total_db >= active_cut)[0]
+    if active_idx.size < 8:
+        active_idx = np.arange(total_db.size)
+    active_power = _frames_spectrum(mono, sr, active_idx, n_fft, hop)
+    sm = dsp.smooth_db(dsp.to_db(active_power, floor=-140.0),
+                       int(max(9, round(300 / bin_hz))) | 1)
+
+    mid_sel = (freqs >= 1000) & (freqs <= 6000)
+    ref_db = float(np.percentile(sm[mid_sel], 90)) if mid_sel.any() else -60.0
+    thr = ref_db - 45.0
+    above = sm > thr
+    hi_idx = 0
+    for i in range(len(sm) - 1, 2, -1):
+        if above[i] and above[i - 1] and above[i - 2]:
+            hi_idx = i
+            break
+    effective_bw = float(freqs[hi_idx]) if hi_idx else 0.0
+
+    k = max(1, int(round(500 / bin_hz)))
+    tail = sm[min(len(sm), hi_idx + 2 * k): min(len(sm), hi_idx + 8 * k)]
+    hf_void_db = float(ref_db - np.mean(tail)) if tail.size else 0.0
+
+    lo_i, hi_i = max(0, hi_idx - 2 * k), min(len(sm) - 1, hi_idx + 2 * k)
+    cliff = 0.0
+    if hi_i > lo_i:
+        df = (freqs[hi_i] - freqs[lo_i]) / 1000.0
+        cliff = float((sm[hi_i] - sm[lo_i]) / df) if df > 0 else 0.0
+
+    shelf_hi = sm[(freqs >= 10000) & (freqs <= min(14000.0, max(effective_bw * 0.98, 1000.0)))]
+    shelf_lo = sm[(freqs >= 2000) & (freqs <= 4000)]
+    hf_shelf_db = float(np.mean(shelf_hi) - np.mean(shelf_lo)) if shelf_hi.size and shelf_lo.size else -99.0
+
+    return {
+        "freqs": freqs,
+        "mean_power": mean_power,
+        "active_power": active_power,
+        "total_db": total_db,
+        "band_db": band_db,
+        "ref_db": ref_db,
+        "effective_bandwidth_hz": effective_bw,
+        "cliff_db_per_khz": cliff,
+        "hf_void_db": hf_void_db,
+        "hf_shelf_db": hf_shelf_db,
+    }
+
+
+def _lossy_ext(info: audio.MediaInfo | None) -> str | None:
+    if info is None:
+        return None
+    codec = (info.codec or "").lower()
+    for key, ext in LOSSY_EXTS:
+        if key in codec:
+            return ext
+    return None
+
+
+def _codec_baseline(sr: int, info: audio.MediaInfo | None) -> dict | None:
+    """Measure the cutoff this codec+bitrate produces by itself.
+
+    The reference is broadband noise, not the file's own audio: re-encoding the
+    file would reproduce whatever band-limiting the file already carries, so a
+    source brickwalled at 15 kHz and then encoded at 320 kb/s would look normal.
+    Noise has energy everywhere, so what disappears from it is the codec's
+    doing alone. Returns None for lossless sources, where no cutoff is expected
+    and the absolute thresholds still apply.
+    """
+    ext = _lossy_ext(info)
+    bitrate = float(info.bitrate_kbps or 0.0) if info else 0.0
+    if ext is None or bitrate <= 0 or sr <= 0:
+        return None
+    kbps = min(BITRATE_LADDER, key=lambda b: abs(b - bitrate))
+    rng = np.random.default_rng(7)
+    ref = rng.standard_normal((int(10.0 * sr), 2))
+    ref /= max(1.0, float(np.max(np.abs(ref)))) * 1.2
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "baseline" + ext)
+            audio.save(path, ref, sr, bitrate=f"{kbps}k")
+            y, ysr, _ = audio.load(path)
+    except Exception:
+        return None
+    edge = _spectral_edge(np.asarray(y, dtype=np.float64).mean(axis=1), ysr)
+    return {
+        "codec": info.codec,
+        "bitrate_kbps": kbps,
+        "reference": "broadband-noise",
+        "effective_bandwidth_hz": round(edge["effective_bandwidth_hz"], 1),
+        "hf_void_db": round(edge["hf_void_db"], 1),
+        "hf_shelf_db": round(edge["hf_shelf_db"], 1),
+    }
+
+
+# --------------------------------------------------------------------------- #
 # scoring
 # --------------------------------------------------------------------------- #
 def _score(findings: list[dict], origin: str | None = None) -> float:
@@ -261,43 +385,17 @@ def analyze(x: np.ndarray, sr: int, info: audio.MediaInfo | None = None,
     xs = x[:cap]
     mono = xs.mean(axis=1)
 
-    mean_power, freqs, total_db, band_db = _frame_bands(mono, sr)
-    bin_hz = float(freqs[1] - freqs[0])
-    # Bandwidth has to be measured where there is signal. On sparse material a
-    # long-term average is dominated by decays and silence, which lifts the
-    # apparent floor above the cutoff and hides the brickwall entirely.
-    active_cut = float(np.percentile(total_db, 55))
-    active_idx = np.where(total_db >= active_cut)[0]
-    if active_idx.size < 8:
-        active_idx = np.arange(total_db.size)
-    active_power = _frames_spectrum(mono, sr, active_idx)
-    sm = dsp.smooth_db(dsp.to_db(active_power, floor=-140.0),
-                       int(max(9, round(300 / bin_hz))) | 1)
-
-    mid_sel = (freqs >= 1000) & (freqs <= 6000)
-    ref_db = float(np.percentile(sm[mid_sel], 90)) if mid_sel.any() else -60.0
-    thr = ref_db - 45.0
-    above = sm > thr
-    hi_idx = 0
-    for i in range(len(sm) - 1, 2, -1):
-        if above[i] and above[i - 1] and above[i - 2]:
-            hi_idx = i
-            break
-    effective_bw = float(freqs[hi_idx]) if hi_idx else 0.0
-
-    k = max(1, int(round(500 / bin_hz)))
-    tail = sm[min(len(sm), hi_idx + 2 * k): min(len(sm), hi_idx + 8 * k)]
-    hf_void_db = float(ref_db - np.mean(tail)) if tail.size else 0.0
-
-    lo_i, hi_i = max(0, hi_idx - 2 * k), min(len(sm) - 1, hi_idx + 2 * k)
-    cliff = 0.0
-    if hi_i > lo_i:
-        df = (freqs[hi_i] - freqs[lo_i]) / 1000.0
-        cliff = float((sm[hi_i] - sm[lo_i]) / df) if df > 0 else 0.0
-
-    shelf_hi = sm[(freqs >= 10000) & (freqs <= min(14000.0, max(effective_bw * 0.98, 1000.0)))]
-    shelf_lo = sm[(freqs >= 2000) & (freqs <= 4000)]
-    hf_shelf_db = float(np.mean(shelf_hi) - np.mean(shelf_lo)) if shelf_hi.size and shelf_lo.size else -99.0
+    edge = _spectral_edge(mono, sr)
+    freqs = edge["freqs"]
+    mean_power = edge["mean_power"]
+    active_power = edge["active_power"]
+    total_db = edge["total_db"]
+    band_db = edge["band_db"]
+    ref_db = edge["ref_db"]
+    effective_bw = edge["effective_bandwidth_hz"]
+    hf_void_db = edge["hf_void_db"]
+    cliff = edge["cliff_db_per_khz"]
+    hf_shelf_db = edge["hf_shelf_db"]
 
     # --- noise floor from the quietest frames ------------------------------- #
     # "quietest" means within 3 dB of the actual minimum: an arbitrary
@@ -357,17 +455,25 @@ def analyze(x: np.ndarray, sr: int, info: audio.MediaInfo | None = None,
 
     onset_pm, onset_cv, grid_lock = _onsets(mono, sr)
     tones = _find_tones(mono, sr, mean_power, freqs, effective_bw)
+    loud = loudness.measure(x, sr)
+    baseline = _codec_baseline(sr, info)
+    expected_bw = baseline["effective_bandwidth_hz"] if baseline else None
+    expected_void = baseline["hf_void_db"] if baseline else None
 
     metrics = {
         "duration_s": round(x.shape[0] / sr, 3),
         "sample_rate": int(sr),
         "channels": int(n_ch),
         "peak_dbfs": round(float(peak_dbfs), 2),
+        "true_peak_dbtp": loud["true_peak_dbtp"],
+        "lufs_i": loud["lufs_i"],
         "rms_dbfs": round(float(rms_dbfs), 2),
         "crest_db": round(float(peak_dbfs - rms_dbfs), 2),
         "clip_ratio": round(clip_ratio, 6),
         "dc_offset": round(dc, 6),
         "effective_bandwidth_hz": round(effective_bw, 1),
+        "codec_expected_bandwidth_hz": (round(expected_bw, 1)
+                                        if expected_bw is not None else None),
         "cliff_db_per_khz": round(cliff, 1),
         "hf_void_db": round(hf_void_db, 1),
         "hf_shelf_db": round(hf_shelf_db, 1),
@@ -406,16 +512,34 @@ def analyze(x: np.ndarray, sr: int, info: audio.MediaInfo | None = None,
         )
 
     if effective_bw and effective_bw < 19500:
-        add("lowpass", "codec", (19500 - effective_bw) / 6000.0, 1.0,
-            "Brickwall lowpass",
-            f"Spektrum berhenti di {effective_bw/1000:.1f} kHz "
-            f"(turun {abs(cliff):.0f} dB/kHz). Ciri encoder lossy / sumber "
-            f"ber-sample-rate rendah, bukan ciri generator.")
+        if expected_bw is None:
+            add("lowpass", "codec", (19500 - effective_bw) / 6000.0, 1.0,
+                "Brickwall lowpass",
+                f"Spektrum berhenti di {effective_bw/1000:.1f} kHz "
+                f"(turun {abs(cliff):.0f} dB/kHz). Ciri encoder lossy / sumber "
+                f"ber-sample-rate rendah, bukan ciri generator.")
+        else:
+            # Only the part below what this codec does by itself is an artifact.
+            deficit = expected_bw - effective_bw
+            add("lowpass", "codec", (deficit - 1000.0) / 4000.0, 1.0,
+                "Cutoff di bawah baseline codec",
+                f"Spektrum berhenti di {effective_bw/1000:.1f} kHz, {deficit:.0f} Hz "
+                f"di bawah {expected_bw/1000:.1f} kHz yang dihasilkan codec "
+                f"{baseline['bitrate_kbps']} kb/s yang sama; cutoff yang sesuai "
+                f"codec tidak dihitung sebagai artefak.")
     if hf_void_db > 30:
-        add("hf_void", "codec", (hf_void_db - 30) / 60.0, 0.6,
-            "Lubang HF",
-            f"Di atas {effective_bw/1000:.1f} kHz sisa energinya {hf_void_db:.0f} dB "
-            f"di bawah midband: tidak ada 'air' sama sekali.")
+        if expected_void is None:
+            add("hf_void", "codec", (hf_void_db - 30) / 60.0, 0.6,
+                "Lubang HF",
+                f"Di atas {effective_bw/1000:.1f} kHz sisa energinya {hf_void_db:.0f} dB "
+                f"di bawah midband: tidak ada 'air' sama sekali.")
+        else:
+            excess = hf_void_db - expected_void
+            add("hf_void", "codec", (excess - 12.0) / 40.0, 0.6,
+                "Lubang HF lebih dalam dari codec",
+                f"Di atas {effective_bw/1000:.1f} kHz sisa energinya {hf_void_db:.0f} dB, "
+                f"{excess:.0f} dB lebih dalam daripada baseline "
+                f"{baseline['bitrate_kbps']} kb/s yang dipotong dengan cara sama.")
     if hf_shelf_db < -25 and effective_bw > 15000:
         add("dull_top", "codec", (-hf_shelf_db - 25) / 25.0, 0.8,
             "Top end tumpul",
@@ -496,6 +620,7 @@ def analyze(x: np.ndarray, sr: int, info: audio.MediaInfo | None = None,
         "file": info.path if info else None,
         "media": info.to_dict() if info else None,
         "metrics": metrics,
+        "codec_baseline": baseline,
         "findings": findings,
         "score": score,
         "generator_score": gen,
