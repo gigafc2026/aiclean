@@ -17,7 +17,7 @@ import numpy as np
 from scipy import signal
 from scipy.ndimage import gaussian_filter1d, uniform_filter1d
 
-from . import audio, dsp
+from . import audio, dsp, loudness
 from .analyze import analyze, onset_times
 
 DEFAULTS = {
@@ -50,13 +50,6 @@ FEATURE_LABELS = {
 def _db(x: np.ndarray) -> float:
     v = float(np.max(np.abs(x))) if x.size else 0.0
     return 20.0 * np.log10(v) if v > 0 else -200.0
-
-
-def _gain_to_peak(x: np.ndarray, peak_db: float) -> float:
-    cur = _db(x)
-    if cur <= -199.0:
-        return 1.0
-    return float(10.0 ** ((peak_db - cur) / 20.0))
 
 
 def _action(step: str, target: str, before, after, detail: str) -> dict:
@@ -430,13 +423,15 @@ def repair(x: np.ndarray, sr: int, analysis: dict, **opts) -> tuple[np.ndarray, 
             round(float(np.max(np.abs(y.mean(axis=0)))), 6),
             "DC dibuang + highpass 22 Hz untuk membuang rumble."))
 
-    if m["peak_dbfs"] > o["target_peak_db"]:
-        g = _gain_to_peak(y, min(o["target_peak_db"], -1.0))
-        before = _db(y)
+    ceiling = min(float(o["target_peak_db"]), -1.0)
+    tp = loudness.true_peak_db(y, sr)
+    if tp is not None and tp > ceiling:
+        g = loudness.gain_to_true_peak(y, sr, ceiling)
         y = y * g
         actions.append(_action(
-            "headroom", "peak level", round(before, 2), round(_db(y), 2),
-            f"Attenuasi {20 * np.log10(g):+.2f} dB; sample yang tadi mentok tidak lagi clipping."))
+            "headroom", "true peak", round(tp, 2), loudness.true_peak_db(y, sr),
+            f"Attenuasi {20 * np.log10(g):+.2f} dB: peak per-sample {_db(y):+.2f} dBFS, "
+            f"true peak di bawah {ceiling:+.1f} dBTP."))
 
     if o["stereo"]:
         y, note = _stereo(y, sr, analysis, float(o["stereo_target_corr"]))
@@ -457,12 +452,15 @@ def repair(x: np.ndarray, sr: int, analysis: dict, **opts) -> tuple[np.ndarray, 
         if note:
             actions.append(note)
 
-    g = _gain_to_peak(y, float(o["target_peak_db"]))
-    before = _db(y)
+    target = float(o["target_peak_db"])
+    tp = loudness.true_peak_db(y, sr)
+    g = loudness.gain_to_true_peak(y, sr, target)
     y = y * g
     actions.append(_action(
-        "normalize", "peak akhir", round(before, 2), round(_db(y), 2),
-        f"Peak diset ke {o['target_peak_db']:+.1f} dBFS."))
+        "normalize", "true peak akhir", round(tp, 2) if tp is not None else None,
+        loudness.true_peak_db(y, sr),
+        f"True peak diset ke {target:+.1f} dBTP (peak per-sample sekarang "
+        f"{_db(y):+.2f} dBFS) — per-sample ke -1 dBFS bisa melewati 0 dBTP di platform."))
 
     if np.count_nonzero(np.abs(y) >= 1.0):
         y = np.clip(y, -0.999, 0.999)
@@ -489,17 +487,31 @@ def repair_file(src: str, dst: str | None = None, out_format: str = "wav24",
     notes = [fmt["label"]]
     if fmt["sample_rate"] != sr:
         y = dsp.resample(y, sr, fmt["sample_rate"])
-        notes.append(f"resample {sr} -> {fmt['sample_rate']} Hz")
-    peak = float(np.max(np.abs(y))) if y.size else 0.0
-    target = 10.0 ** (float(o["target_peak_db"]) / 20.0)
-    if peak > target > 0:
-        y = y * (target / peak)
-        notes.append(f"peak diset ulang {o['target_peak_db']:+.1f} dBFS setelah resample")
+        sr = fmt["sample_rate"]
+        notes.append(f"resample ke {fmt['sample_rate']} Hz")
+    target = float(o["target_peak_db"])
+    g = loudness.gain_to_true_peak(y, sr, target)
+    if g < 1.0:
+        y = y * g
+        notes.append(f"true peak diset ulang {target:+.1f} dBTP setelah resample")
     actions.append(_action(
         "export_format", "format keluaran", None, out_format,
         ", ".join(notes) + "; ID3/Xing/encoder dan tag kontainer dikosongkan."))
 
-    audio.save(dst, y, fmt["sample_rate"], **fmt["save"])
+    audio.save(dst, y, sr, **fmt["save"])
+
+    # a lossy encoder can lift intersample peaks after the gain was applied, so
+    # check the file that will actually ship and correct it once
+    shipped, shipped_sr, _ = audio.load(dst)
+    tp_out = loudness.true_peak_db(shipped, shipped_sr)
+    if tp_out is not None and tp_out > target + 0.1:
+        y = y * 10.0 ** ((target - tp_out) / 20.0)
+        audio.save(dst, y, sr, **fmt["save"])
+        tp_out = loudness.true_peak_db(*audio.load(dst)[:2])
+        actions.append(_action(
+            "export_peak", "true peak keluaran", None, tp_out,
+            f"Encode menaikkan true peak di atas {target:+.1f} dBTP; diberi koreksi "
+            f"gain lalu disimpan ulang agar target tetap terpenuhi."))
 
     if o["metadata"]:
         leftovers = audio.strip_all_metadata(dst)
