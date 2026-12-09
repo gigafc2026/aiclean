@@ -62,7 +62,8 @@ python -m aiclean analyze lagu.mp3 --max-seconds 120
 | `--max-seconds N` | Batas durasi yang dianalisis, default `240`. |
 
 Keluaran teks memuat metrik sinyal (bandwidth efektif, lubang HF, noise floor,
-senyap digital, korelasi stereo, dinamika HF, grid onset, peak/RMS/crest),
+senyap digital, korelasi stereo, dinamika HF, grid onset, peak/RMS/crest,
+true peak dBTP dan loudness LUFS),
 daftar temuan beserta angkanya, dan dua skor dengan bar.
 
 ### `repair` — bersihkan lalu ukur ulang
@@ -80,7 +81,7 @@ python -m aiclean repair lagu.mp3 --format wav24 --peak -2.0 --json laporan.json
 | `-o, --output PATH` | Berkas keluaran. Default: `<nama>.clean.<ext>` di folder yang sama, ekstensi mengikuti profil format. |
 | `--format PROFIL` | `wav24` (default), `wav16`, atau `mp3` — lihat tabel di bawah. |
 | `--skip FITUR` | Matikan satu processor; boleh diulang. Pilihan: `spectral`, `temporal`, `dynamic`, `stereo`, `metadata`, `extend`, `room-tone`. |
-| `--peak DBFS` | Target peak akhir, default `-1.0`. |
+| `--peak DBTP` | Target true peak akhir (diukur dengan oversampling 4×, bukan peak per-sample), default `-1.0`. |
 | `--json PATH` | Tulis hasil lengkap (sebelum, sesudah, daftar langkah) sebagai JSON. |
 
 `--skip extend` hanya mematikan pengisian kembali HF di dalam processor
@@ -133,6 +134,21 @@ Di Windows, jalankan `build_windows.bat` dari folder proyek. Skrip itu membuat
 `.venv`, memasang dependensi + PyInstaller, lalu menghasilkan
 `dist\AIClean\AIClean.exe` (mode `--windowed`, tanpa konsol).
 
+## Test
+
+Suite regresi memakai fixture sintetis yang dibangkitkan dari seed tetap
+(`tests/fixtures.py`), jadi tidak butuh berkas audio eksternal dan hasilnya bisa
+diulang persis.
+
+```bash
+python -m pip install pytest
+python -m pytest
+```
+
+Nilai yang diharapkan tersimpan di `tests/golden/processors.json`. Kalau
+perubahan processor memang disengaja, perbarui dengan
+`python tests/make_golden.py` dan sertakan diff JSON-nya di commit.
+
 ## Lima fitur pemrosesan
 
 Setiap processor hanya bekerja kalau temuannya ada; kalau sinyal sudah wajar,
@@ -147,8 +163,9 @@ langkah tersebut dilewati dan tidak muncul di daftar langkah.
 | **Stereo Field Correction** | Membalik polaritas kanal bila korelasinya negatif, mengoreksi balance yang timpang, menjadikan side channel di bawah 120 Hz mono, dan menyesuaikan lebar stereo menuju korelasi target `0.55` — hanya bila citra stereo memang tidak wajar (korelasi > 0.90 atau < 0.30, atau kanal duplikat). |
 
 Di luar lima fitur itu ada perawatan kecil yang otomatis: pembuangan DC offset
-dan rumble di bawah 22 Hz, penurunan level bila peak di atas target, normalisasi
-peak akhir ke `--peak` (default `-1.0 dBFS`), dan pengaman hard clip.
+dan rumble di bawah 22 Hz, penurunan level bila true peak di atas target,
+normalisasi true peak akhir ke `--peak` (default `-1.0 dBTP`), dan pengaman hard
+clip.
 
 ## Tiga profil format ekspor
 
@@ -163,8 +180,8 @@ Format dipilih di CLI (`--format`) atau di dropdown GUI. Semua profil memakai
 
 `wav16` dan `mp3` menyeragamkan format ke bentuk distribusi; `wav24` menyimpan
 lebih banyak headroom bit untuk master. Bila sample rate sumber bukan 44,1 kHz,
-berkas di-resample lebih dulu dan peak diukur ulang setelah resample agar target
-`--peak` tetap tepat.
+berkas di-resample lebih dulu dan true peak diukur ulang setelah resample serta
+setelah encode agar target `--peak` tetap tepat.
 
 ## Skor dan verdict
 
