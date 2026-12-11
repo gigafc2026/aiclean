@@ -85,8 +85,8 @@
       "true_peak_dbtp": -1.0,
       "lufs_i": -9.88
     },
-    "score": 56.7,
-    "generator_score": 56.7
+    "score": 52.3,
+    "generator_score": 52.3
   },
   "dynamic_range": {
     "steps": [
@@ -104,7 +104,7 @@
       "true_peak_dbtp": -3.43,
       "lufs_i": -11.14
     },
-    "score": 47.5,
-    "generator_score": 47.5
+    "score": 41.3,
+    "generator_score": 41.3
   }
 }

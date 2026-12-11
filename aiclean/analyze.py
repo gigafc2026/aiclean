@@ -49,6 +49,12 @@ BAND_EDGES = [
 ]
 BAND_NAMES = ["low", "mid", "himid", "presence", "air", "top"]
 
+# How much the midband level must move before HF tracking means anything.
+# Below this the "difference" is only measurement noise: a steady signal (white
+# noise, a held drone, a flat tone) has no dynamics for the HF band to follow,
+# so a flat HF band is not evidence that it was pasted on.
+MID_VARIATION_MIN_DB = 3.0
+
 
 # --------------------------------------------------------------------------- #
 # spectral passes
@@ -441,6 +447,7 @@ def analyze(x: np.ndarray, sr: int, info: audio.MediaInfo | None = None,
     hf_dyn_db = None
     hf_track_db = None
     hf_dyn_ratio = None
+    mid_std = None
     if effective_bw > 16500 and band_db.shape[0] > 32:
         mid_lvl = band_db[:, 1]
         air_lvl = band_db[:, 4]
@@ -571,10 +578,14 @@ def analyze(x: np.ndarray, sr: int, info: audio.MediaInfo | None = None,
             f"midband ({hf_dyn_db:.1f} dB vs {np.std(band_db[:, 1]):.1f} dB): "
             f"vocoder meredam tekstur HF.")
 
-    if hf_track_db is not None and hf_track_db < 2.5:
+    # A tracking test needs something to track. A steady midband (white noise,
+    # a held drone) makes a steady HF band the expected result, not an artifact.
+    if (hf_track_db is not None and hf_track_db < 2.5
+            and mid_std is not None and mid_std >= MID_VARIATION_MIN_DB):
         add("hf_decoupled", "generator", (2.5 - hf_track_db) / 2.5, 1.4,
             "HF tidak mengikuti midband",
-            f"Selisih level HF-mid hanya bervariasi {hf_track_db:.1f} dB: "
+            f"Selisih level HF-mid hanya bervariasi {hf_track_db:.1f} dB "
+            f"sementara midband bervariasi {mid_std:.1f} dB: "
             f"HF tampak ditempel, bukan bagian dari sinyal.")
 
     if onset_cv and onset_cv < 0.012 and onset_pm > 30:
@@ -627,6 +638,7 @@ def analyze(x: np.ndarray, sr: int, info: audio.MediaInfo | None = None,
         "verdict": _verdict(score),
         "generator_verdict": _verdict(gen),
     }
+
     if info is not None:
         result["file"] = info.path
     # kept out of JSON output by cli/report; needed by the repair chain
