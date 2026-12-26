@@ -1,4 +1,4 @@
-"""Measure the fingerprints that AI audio generators and lossy codecs leave behind.
+"""Measure surface artifacts that lossy codecs and generative pipelines leave behind.
 
 Two scores come out of this module:
 
@@ -6,12 +6,14 @@ Two scores come out of this module:
     Every artifact found, codec damage included. Says how "processed" a file
     looks overall.
 ``generator_score``
-    Only the artifacts that point at a generative model (vocoder HF void,
-    watermark tones, digital silence, duplicated channels, over-smoothed HF,
-    machine-perfect event grid).
+    Only the surface artifacts often linked to generative output (vocoder HF
+    void, watermark tones, digital silence, duplicated channels, over-smoothed
+    HF, machine-perfect event grid). The key name is kept for compatibility;
+    the UI and README call it "artefak pola generatif (indikatif)".
 
-Neither score says where the audio came from. ``score`` is a summary of
-measurable surface artifacts; it is not evidence of human or AI authorship.
+Neither score says where the audio came from. Both are summaries of measurable
+surface artifacts; they are not evidence of human or AI authorship and not an
+AI-detector probability.
 
 Codec findings are measured against a baseline: the same audio re-encoded at
 the source's own codec and bitrate. A 192 kb/s MP3 stops at ~18 kHz whatever is
@@ -245,6 +247,11 @@ def _onsets(mono: np.ndarray, sr: int) -> tuple[float, float, float]:
 # artifact when the file is duller than the same encoder would be.
 BITRATE_LADDER = (96, 112, 128, 160, 192, 224, 256, 320)
 LOSSY_EXTS = (("mp3", ".mp3"), ("aac", ".m4a"), ("vorbis", ".ogg"))
+# A deficit up to this far below the reference is natural top-end rolloff, not
+# a lowpass artifact. Above it, severity grows over LOWPASS_SCALE_HZ.
+LOWPASS_FREE_HZ = 3000.0
+LOWPASS_SCALE_HZ = 4000.0
+LOSSLESS_REFERENCE_HZ = 20000.0
 
 
 def _spectral_edge(mono: np.ndarray, sr: int, n_fft: int = N_FFT,
@@ -350,6 +357,19 @@ def _codec_baseline(sr: int, info: audio.MediaInfo | None) -> dict | None:
         "hf_void_db": round(edge["hf_void_db"], 1),
         "hf_shelf_db": round(edge["hf_shelf_db"], 1),
     }
+
+
+def lowpass_reference_hz(sr: int, baseline: dict | None) -> float:
+    """Bandwidth a clean file is expected to reach.
+
+    Lossy files are compared with the cutoff the same codec+bitrate produces
+    by itself; lossless files with min(sr/2, 20 kHz). A deficit up to
+    ``LOWPASS_FREE_HZ`` below this reference is treated as natural top-end
+    rolloff, not as a lowpass artifact.
+    """
+    if baseline is not None:
+        return float(baseline["effective_bandwidth_hz"])
+    return min(float(sr) / 2.0, LOSSLESS_REFERENCE_HZ)
 
 
 # --------------------------------------------------------------------------- #
@@ -518,22 +538,28 @@ def analyze(x: np.ndarray, sr: int, info: audio.MediaInfo | None = None,
             }
         )
 
-    if effective_bw and effective_bw < 19500:
+    reference_bw = lowpass_reference_hz(sr, baseline)
+    deficit = reference_bw - effective_bw
+    lowpass_severity = (deficit - LOWPASS_FREE_HZ) / LOWPASS_SCALE_HZ
+    if effective_bw > 0 and lowpass_severity > 0:
         if expected_bw is None:
-            add("lowpass", "codec", (19500 - effective_bw) / 6000.0, 1.0,
-                "Brickwall lowpass",
+            lowpass_label = "Brickwall lowpass"
+            lowpass_detail = (
                 f"Spektrum berhenti di {effective_bw/1000:.1f} kHz "
-                f"(turun {abs(cliff):.0f} dB/kHz). Ciri encoder lossy / sumber "
-                f"ber-sample-rate rendah, bukan ciri generator.")
+                f"(turun {abs(cliff):.0f} dB/kHz), {deficit:.0f} Hz di bawah acuan "
+                f"{reference_bw/1000:.1f} kHz untuk sumber {sr/1000:.1f} kHz; defisit "
+                f"sampai {LOWPASS_FREE_HZ/1000:.0f} kHz dianggap rolloff alami. Ciri "
+                f"encoder lossy / sumber ber-sample-rate rendah, bukan ciri generator.")
         else:
             # Only the part below what this codec does by itself is an artifact.
-            deficit = expected_bw - effective_bw
-            add("lowpass", "codec", (deficit - 1000.0) / 4000.0, 1.0,
-                "Cutoff di bawah baseline codec",
+            lowpass_label = "Cutoff di bawah baseline codec"
+            lowpass_detail = (
                 f"Spektrum berhenti di {effective_bw/1000:.1f} kHz, {deficit:.0f} Hz "
                 f"di bawah {expected_bw/1000:.1f} kHz yang dihasilkan codec "
-                f"{baseline['bitrate_kbps']} kb/s yang sama; cutoff yang sesuai "
-                f"codec tidak dihitung sebagai artefak.")
+                f"{baseline['bitrate_kbps']} kb/s yang sama; defisit sampai "
+                f"{LOWPASS_FREE_HZ/1000:.0f} kHz dianggap rolloff alami, di atas itu "
+                f"dihitung artefak.")
+        add("lowpass", "codec", lowpass_severity, 1.0, lowpass_label, lowpass_detail)
     if hf_void_db > 30:
         if expected_void is None:
             add("hf_void", "codec", (hf_void_db - 30) / 60.0, 0.6,
