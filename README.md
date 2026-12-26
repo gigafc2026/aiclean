@@ -11,9 +11,9 @@ Dua hal yang dilakukan engine:
 
 - **Analisis** — mengukur spektrum, noise floor, tekstur HF, grid onset, kanal
   stereo dan tag kontainer, lalu memberi dua skor: `skor artefak total` (semua
-  artefak permukaan, termasuk kerusakan codec) dan `skor artefak generator`
-  (subset temuan permukaan yang paling sering berkorelasi dengan keluaran
-  generator — bukan klasifikasi asal-usul berkas).
+  artefak permukaan, termasuk kerusakan codec) dan `artefak pola generatif
+  (indikatif)` (subset temuan permukaan yang sering muncul pada keluaran model
+  generatif — petunjuk saja, bukan klasifikasi atau bukti asal-usul berkas).
 - **Perbaikan** — menjalankan delapan processor, mengekspor ke format distribusi,
   lalu mengukur ulang berkas hasilnya dan menampilkan perbandingan
   sebelum/sesudah.
@@ -161,14 +161,14 @@ checkbox **Fase** / **Warp** / **Resample** di GUI.
 
 | Fitur | Yang diperbaiki |
 | --- | --- |
-| **Spectral Artifact Removal** | Notch zero-phase pada nada watermark yang tetap muncul di frame sepi; mengisi HF di atas cutoff codec (termasuk pita di atas 16 kHz yang terpotong siklus sample-rate) dan tekstur 7–16 kHz yang diratakan vocoder dengan harmonik hasil waveshaping non-linear asimetris (saturasi bahkan/ganjil) atas band 3–7 kHz yang di-bandpass ke pita HF yang hilang hingga sekitar 19,8 kHz — harmonik terikat ke nada dasar sumber, bukan bed noise dari band bawah; menambahkan room tone `-72 dBFS` bila ada senyap digital. |
+| **Spectral Artifact Removal** | Notch zero-phase pada nada watermark yang tetap muncul di frame sepi; pengisian HF sintetis hanya untuk temuan `lowpass` sumber yang berat (defisit lebih dari 3 kHz di bawah acuan): harmonik hasil waveshaping non-linear asimetris (saturasi bahkan/ganjil) atas band 3–7 kHz di-bandpass ke pita HF yang hilang, dicampur 18 dB di bawah level band sumber, dan berhenti secukupnya di target yang diperlukan untuk keluar dari temuan — bukan di langit-langit 19,8 kHz. Langkah ini ditandai `synthetic` di laporan dan tidak pernah dipakai untuk menambal cutoff buatan siklus sample-rate; tekstur 7–16 kHz yang diratakan vocoder dipulihkan dengan harmonik yang sama, dan room tone `-72 dBFS` ditambahkan bila ada senyap digital. |
 | **Temporal Pattern Normalization** | Menggeser tiap transien secara acak (σ ±beberapa ms, total dibatasi) pada berkas yang grid onset-nya terlalu presisi, sehingga jarak antar-hit tidak lagi jatuh di satu kisi. Tempo per interval dibatasi 4% agar tidak terdengar sebagai ubahan pitch. Berkas yang sudah ireguler dibiarkan. |
 | **Dynamic Range Processing** | Ekspansi mikro-dinamis berbasis envelope follower 50 ms: transien dan decay mengikuti dinamika alami, bukan envelope rata. Besaran `k` menyesuaikan crest factor sumber. |
 | **Metadata Sanitization** | Menghapus seluruh tag kontainer (ID3v1/ID3v2, Xing, tag encoder dan penanda model) saat encode, lalu memeriksa ulang berkas keluaran dan membersihkan sisa tag bila ada. Langkah ini mencatat tag sumber yang dibuang. |
 | **Stereo Field Correction** | Membalik polaritas kanal bila korelasinya negatif, mengoreksi balance yang timpang, menjadikan side channel di bawah 120 Hz mono, dan menyesuaikan lebar stereo menuju korelasi target `0.55` — hanya bila citra stereo memang tidak wajar (korelasi > 0.90 atau < 0.30, atau kanal duplikat). |
 | **Phase Decorrelation** | Rantai 8 all-pass orde-1 dengan corner 150 Hz–12 kHz; tiap corner diayun LFO 0,1–0,5 Hz sebesar ±0,5 oktaf. Hubungan fase antar-frekuensi bergeser halus sehingga pola fase yang terlalu teratur pecah, tanpa mengubah magnitudo, RMS, atau keseimbangan tonal (respons magnitudo all-pass = 1). |
 | **Micro Time Warp** | Resampling halus dengan kurva sinus lambat bersiklus 8–12 s; kecepatan putar bergeser ±0,15–0,3% (sekitar 3–5 sen) dari nilai normal tanpa mengubah durasi atau jumlah sampel, dengan interpolasi kubik dan satu peta waktu untuk kedua kanal. Pergeseran pitch sekecil ini tidak terdengar fals, tetapi menurunkan sinkronisasi blok frame decoder watermark yang tersebar di seluruh pita frekuensi. |
-| **Sample-Rate Cycle** | Siklus sample rate non-kelipatan 44,1 → 48 → 32 → 44,1 kHz; tiap tahap antara diberi dither TPDF ±1 LSB lalu dikuantisasi ke 16-bit, sehingga residu kuantisasi internal tokenizer/neural codec (EnCodec, DAC, dan sejenisnya) diacak ulang di luar grid aslinya. Durasi dan jumlah sampel tetap. Tahap 32 kHz membatasi Nyquist ke 16 kHz; Spectral Artifact Removal lalu mengisi kembali HF di atas 16 kHz dengan harmonik hingga sekitar 19,8 kHz. |
+| **Sample-Rate Cycle** | Siklus sample rate non-kelipatan 44,1 → 48 → 40 → 44,1 kHz; tiap tahap antara diberi dither TPDF ±1 LSB lalu dikuantisasi ke 16-bit, sehingga residu kuantisasi internal tokenizer/neural codec (EnCodec, DAC, dan sejenisnya) diacak ulang di luar grid aslinya. Durasi dan jumlah sampel tetap. Tahap antara yang Nyquist-nya di bawah bandwidth efektif sumber ditambah margin 250 Hz dilewati otomatis, jadi sumber fullband memakai 44,1 → 48 → 44,1 kHz, sedangkan sumber berband sampai sekitar 19,7 kHz masih melewati tahap 40 kHz. Siklus tidak memotong pita yang sudah ada dan tidak memicu pengisian HF. |
 
 Di luar delapan fitur itu ada perawatan kecil yang otomatis: pembuangan DC offset
 dan rumble di bawah 22 Hz, penurunan level bila true peak di atas target,
@@ -195,8 +195,12 @@ agar target `--peak` tetap tepat.
 
 ## Skor dan verdict
 
-Skor dihitung dari `severity × weight` tiap temuan, dijenuhkan ke 0–100. Ambang
-verdict sama untuk kedua skor:
+Skor dihitung dari `severity × weight` tiap temuan, dijenuhkan ke 0–100. Ada
+dua skor: `skor artefak total` (semua artefak permukaan, termasuk kerusakan
+codec) dan `artefak pola generatif (indikatif)` (subset temuan permukaan yang
+sering muncul pada keluaran model generatif; petunjuk saja, bukan klasifikasi
+asal-usul). Di JSON, keduanya tetap memakai kunci `generator_score` dan
+`generator_verdict` untuk kompatibilitas. Ambang verdict sama untuk kedua skor:
 
 | Skor | Verdict |
 | --- | --- |
@@ -204,6 +208,12 @@ verdict sama untuk kedua skor:
 | 20 – 44,9 | ringan |
 | 45 – 69,9 | sedang |
 | ≥ 70 | kuat |
+
+Temuan `lowpass` memakai acuan bandwidth: cutoff baseline codec untuk berkas
+lossy, dan `min(sr/2, 20 kHz)` untuk berkas lossless. Defisit sampai 3 kHz di
+bawah acuan dianggap rolloff alami dan tidak dihitung; severity baru tumbuh di
+atas itu. Karena itu ekspor ke bitrate lebih tinggi tidak otomatis dihukum
+sebagai lowpass, dan cutoff ringan tidak memicu pengisian harmonik sintetis.
 
 Verdict adalah ringkasan artefak permukaan yang terukur, bukan bukti asal-usul
 audio. Sebuah berkas bisa berskor `bersih` tetapi tetap dikenali sebagai
@@ -217,3 +227,50 @@ manusia atau AI.
 Setiap temuan menyertakan angka yang menghasilkannya (mis. bandwidth efektif,
 `hf_void_db`, `onset_cv`, korelasi stereo), jadi ambangnya bisa diperiksa dan
 diperdebatkan, bukan kotak hitam.
+
+## Batas yang diketahui
+
+AIClean tidak mengukur asal-usul audio. Skor dan verdict hanya merangkum
+artefak permukaan yang terukur, dan `artefak pola generatif (indikatif)` bukan
+peluang AI — nilainya tidak bisa dibandingkan dengan persentase detektor luar.
+Skor `0,0 / bersih` tidak berarti berkas lolos detektor AI pihak ketiga.
+
+Uji Desember 2026 pada satu trek MP3 192 kb/s, 44,1 kHz, stereo, 192,6 detik
+yang dibuat dengan Suno (dikonfirmasi pemilik trek). Semua berkas diuji pada
+detektor AI daring yang sama; AIClean tidak bisa menjamin hasil detektor lain.
+
+| Berkas | Perlakuan | Skor AIClean | Prediksi detektor luar | Peluang AI | Tebakan jenis |
+| --- | --- | --- | --- | --- | --- |
+| Asli | — | 14,6 | Processed AI Generated | 95,25% | Suno |
+| `.clean.mp3` | repair penuh | 0,0 | Processed AI Generated | 92,86% | Udio |
+| `varian-tanpa-hf.mp3` | `--skip extend` | 23,9 (`lowpass`) | Pure AI Generated | 91,36% | Mureka |
+| `varian-tanpa-warp.mp3` | `--skip warp` | 0,0 | Processed AI Generated | 95,00% | Udio |
+| `varian-tanpa-phase.mp3` | `--skip phase` | 0,0 | Processed AI Generated | 94,84% | Udio |
+| `varian-tanpa-resample.mp3` | `--skip resample` | 0,0 | Pure AI Generated | 94,39% | Mureka |
+
+Semua varian diekspor sebagai MP3 CBR 320 kb/s, 44,1 kHz, stereo, tanpa tag.
+Skor AIClean di tabel dan temuan di bawah adalah hasil versi saat uji itu,
+sebelum aturan lowpass 3 kHz dan siklus sample-rate aman pita. Dengan aturan
+baru, trek yang sama mendapat skor 13,0 (clipping + DC) sebelum repair dan 0,0
+sesudah repair penuh tanpa harmonik sintetis; varian `--skip extend` kini sama
+dengan repair penuh. Hasil detektor luar tetap berlaku untuk berkas lama yang
+diuji.
+
+Temuan dari uji ini:
+
+- Peluang AI tidak turun berarti setelah repair: tetap 91–95% (turun paling
+  banyak 3,9 poin dari 95,25%). Detektor luar menebak jenis yang benar untuk
+  berkas asli (Suno), lalu salah setelah repair (Udio atau Mureka).
+- Di antara hasil repair, label "Processed" dan tebakan "Udio" muncul saat
+  siklus sample-rate dan pengisian HF dipakai bersamaan; mematikan salah satunya
+  mengubah label kembali menjadi "Pure" dengan tebakan "Mureka".
+- Pada aturan lama, varian tanpa pengisian HF punya skor AIClean terburuk
+  (23,9) karena pita di atas 16 kHz hilang, meski peluang AI-nya paling rendah
+  (91,36%).
+- Trek ini mendapat skor `artefak pola generatif` 0,0 di AIClean sebelum maupun
+  sesudah repair, padahal detektor luar menilainya 91–95% AI. Skor "bersih" di
+  AIClean bukan bukti audio dibuat manusia atau AI.
+
+Hasil ini berasal dari satu trek dan satu detektor luar; angka detektor pihak
+ketiga bisa berubah menurut versi layanan atau berkas. Jangan mengandalkan
+AIClean untuk membuat audio "undetected".

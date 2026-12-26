@@ -310,8 +310,9 @@ def tpdf_quantize(x: np.ndarray, bits: int = 16,
 
 
 def sample_rate_cycle(x: np.ndarray, sr: int, rng: np.random.Generator,
-                      rates: tuple[int, ...] = (48000, 32000, 44100),
-                      bits: int = 16) -> tuple[np.ndarray, dict]:
+                      rates: tuple[int, ...] = (48000, 40000, 44100),
+                      bits: int = 16,
+                      content_bw_hz: float | None = None) -> tuple[np.ndarray, dict]:
     """Pass audio through non-integer sample-rate hops and back to ``sr``.
 
     Each intermediate stop is resampled, then dithered with TPDF and
@@ -323,6 +324,10 @@ def sample_rate_cycle(x: np.ndarray, sr: int, rng: np.random.Generator,
     Neural audio codecs (EnCodec, DAC, ...) leave quantisation traces tied to
     their own 24/32/48 kHz grids. Going through unrelated grids and randomising
     the low bits at each stop removes that grid signature.
+
+    When ``content_bw_hz`` is given, intermediate stops whose Nyquist is below
+    that bandwidth (plus a 250 Hz guard margin) are skipped, so the cycle never
+    cuts content the source already had. ``info["skipped_hz"]`` lists them.
     """
     x = np.asarray(x, dtype=np.float64)
     squeeze = x.ndim == 1
@@ -332,13 +337,24 @@ def sample_rate_cycle(x: np.ndarray, sr: int, rng: np.random.Generator,
     q = 2.0 ** (1 - int(bits))
     dither_rms_dbfs = round(float(20.0 * np.log10(q / np.sqrt(6.0))), 2)
     chain = [int(sr)]
+    skipped: list[int] = []
+    guard_hz = 250.0
+    needed_nyq = None
+    if content_bw_hz is not None and content_bw_hz > 0:
+        needed_nyq = min(float(sr) / 2.0, float(content_bw_hz) + guard_hz)
     for r in rates:
         r = int(r)
-        if r > 0 and r != chain[-1]:
+        if r <= 0:
+            continue
+        if needed_nyq is not None and r / 2.0 < needed_nyq:
+            if r not in skipped:
+                skipped.append(r)
+            continue
+        if r != chain[-1]:
             chain.append(r)
     if chain[-1] != int(sr):
         chain.append(int(sr))
-    info = {"chain_hz": chain, "dither_bits": int(bits),
+    info = {"chain_hz": chain, "skipped_hz": skipped, "dither_bits": int(bits),
             "dither_rms_dbfs": dither_rms_dbfs}
     if len(chain) < 2 or n == 0 or x.size == 0:
         return (x[:, 0] if squeeze else x), info
