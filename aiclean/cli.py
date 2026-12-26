@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import __version__
 from .analyze import analyze_file
-from .audio import FORMATS, output_path
+from .audio import DEFAULT_FORMAT, FORMATS, output_path
 from .report import analysis_report, comparison_report
 from .repair import repair_file
 
@@ -58,10 +58,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="target true peak akhir, diukur 4x oversampling "
                         "(default -1.0)")
     r.add_argument(
-        "--format", choices=list(FORMATS), default="wav24", metavar="PROFIL",
-        help="format keluaran: wav24 (master), wav16 (16-bit/44,1 kHz) atau "
-             "mp3 (CBR 320 kb/s, 44,1 kHz, stereo) — wav16 dan mp3 menyamakan "
-             "format distribusi (default: wav24)",
+        "--format", choices=list(FORMATS), default=DEFAULT_FORMAT, metavar="PROFIL",
+        help="format keluaran: mp3 (default; CBR 320 kb/s, 44,1 kHz, stereo), "
+             "wav24 atau wav16 (master lossless 44,1 kHz)",
     )
     return p
 

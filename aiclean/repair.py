@@ -603,7 +603,7 @@ def repair(x: np.ndarray, sr: int, analysis: dict, **opts) -> tuple[np.ndarray, 
     return y, actions
 
 
-def repair_file(src: str, dst: str | None = None, out_format: str = "wav24",
+def repair_file(src: str, dst: str | None = None, out_format: str = audio.DEFAULT_FORMAT,
                 **opts) -> dict:
     o = dict(DEFAULTS)
     o.update({k: v for k, v in opts.items() if v is not None})

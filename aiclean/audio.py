@@ -63,6 +63,9 @@ FORMATS: dict[str, dict] = {
             "sample_rate": 44100, "save": {"bitrate": "320k"}},
 }
 
+# Default export profile: distribution MP3; wav24/wav16 stay available for lossless masters.
+DEFAULT_FORMAT = "mp3"
+
 
 def output_path(src: str | os.PathLike, dst: str | os.PathLike | None, ext: str) -> str:
     """Resolve the output path for a format, forcing the matching extension."""
