@@ -6,9 +6,10 @@ AIClean does not measure phase regularity, watermark frame sync or tokenizer
 quantisation traces, so there is no finding to gate them on.
 
 1. ``spectral``  - buang tanda tangan frekuensi: nada narrow/watermark,
-                   dinding lowpass (bandwidth extension), dan HF yang terlalu
-                   halus. HF diisi dengan harmonik hasil waveshaping non-linear
-                   asimetris atas band 3-7 kHz, bukan bed noise.
+                   dinding lowpass sumber yang berat (harmonik sintetis), dan
+                   HF yang terlalu halus. HF diisi dengan harmonik hasil
+                   waveshaping non-linear asimetris atas band 3-7 kHz, bukan
+                   bed noise.
 2. ``temporal``  - pecah grid waktu yang terlalu presisi dengan micro-warp.
 3. ``dynamic``   - ekspansi mikro-dinamis supaya envelope tidak "rata mesin".
 4. ``stereo``    - koreksi polaritas, balance, mono-kan LF, dan lebar stereo.
@@ -16,14 +17,17 @@ quantisation traces, so there is no finding to gate them on.
                    hubungan fase antar-frekuensi tanpa mengubah magnitudo.
 6. ``warp``      - resampling halus dengan kurva sinus lambat: kecepatan putar
                    bergeser ±0,15-0,3% supaya blok watermark kehilangan sync.
-7. ``resample``  - siklus sample rate non-kelipatan (44,1→48→32→44,1 kHz)
-                   dengan dither TPDF di tiap tahap antara untuk menghapus sisa
-                   kuantisasi internal tokenizer/neural codec.
+7. ``resample``  - siklus sample rate non-kelipatan (44,1→48→40→44,1 kHz;
+                   tahap antara yang memotong pita sumber dilewati) dengan dither
+                   TPDF di tiap tahap antara untuk menghapus sisa kuantisasi
+                   internal tokenizer/neural codec.
 8. ``metadata``  - hapus seluruh tag kontainer (ID3/Xing/encoder/model hash).
 
 Setiap langkah mencatat angka sebelum/sesudah yang benar-benar diukur.
-Spectral dijalankan paling akhir supaya pengisian HF-nya melihat batas 16 kHz
-yang ditinggalkan siklus sample-rate dan mengisi kembali pita di atasnya.
+Pengisian HF di spectral hanya berjalan untuk temuan lowpass sumber yang berat
+(di atas toleransi 3 kHz), bukan untuk menutup cutoff buatan siklus sample-rate
+sendiri; aksinya ditandai sintetis. Siklus sample-rate memilih laju antara yang
+aman terhadap pita efektif sumber, sehingga tidak memotong isi yang sudah ada.
 """
 
 from __future__ import annotations
@@ -33,7 +37,9 @@ from scipy import signal
 from scipy.ndimage import gaussian_filter1d, uniform_filter1d
 
 from . import audio, dsp, loudness
-from .analyze import analyze, onset_times
+from .analyze import (
+    LOWPASS_FREE_HZ, LOSSLESS_REFERENCE_HZ, analyze, lowpass_reference_hz, onset_times,
+)
 
 DEFAULTS = {
     "spectral": True,
@@ -44,10 +50,9 @@ DEFAULTS = {
     "warp": True,
     "resample": True,
     "metadata": True,
-    "extend": True,              # bagian dari spectral: isi HF di atas cutoff
+    "extend": True,              # bagian dari spectral: isi HF untuk lowpass sumber berat
     "room_tone": True,           # bagian dari spectral: hilangkan senyap digital
     "target_peak_db": -1.0,
-    "extension_ceiling": 1.20,
     "stereo_target_corr": 0.55,
     "timing_jitter_ms": 15.0,
     "phase_stages": 8,
@@ -58,13 +63,15 @@ DEFAULTS = {
     "warp_speed_max_pct": 0.30,
     "warp_cycle_min_s": 8.0,
     "warp_cycle_max_s": 12.0,
-    "resample_rates_hz": (48000, 32000, 44100),
+    "resample_rates_hz": (48000, 40000, 44100),
     "resample_bits": 16,
     "seed": 7,
 }
 
 # How far below the 3-7 kHz source band the shaped 7-16 kHz harmonics sit.
 HARMONIC_MIX_DB = -18.0
+# Extra headroom above the lowpass free zone so the refilled band clears it.
+LOWPASS_EXTEND_MARGIN_HZ = 250.0
 
 FEATURE_LABELS = {
     "spectral": "Spectral Artifact Removal",
@@ -107,32 +114,28 @@ def _notch_tones(x: np.ndarray, sr: int, tones: list[dict]) -> tuple[np.ndarray,
 
 
 def _extend_bandwidth(x: np.ndarray, sr: int, analysis: dict,
-                      ceiling: float, rng: np.random.Generator,
-                      band_cap_hz: float | None = None):
-    """Refill the brickwalled HF with harmonics, not a translated noise bed.
+                      rng: np.random.Generator):
+    """Refill a heavy brickwalled HF with synthetic harmonics, not noise.
 
     The 3-7 kHz band is waveshaped and band-passed to the missing range. The
     new HF is mixed at ``HARMONIC_MIX_DB`` below that source band, so its level
     follows the instrument or voice instead of a noise-floor anchor at the
     cutoff, and every partial is an integer multiple of the source.
 
-    When the sample-rate cycle cuts first at ``band_cap_hz`` (16 kHz for the
-    32 kHz stop), that ceiling is our own doing, so the harmonics refill all
-    the way to the top of the usable band instead of stopping 20% above it.
+    The target stops at the lowpass reference minus the free zone plus a small
+    margin: enough to clear the finding, not the top of the usable band. The
+    result is synthetic content, so the action is marked accordingly. A cutoff
+    created by our own sample-rate cycle is never refilled here.
     """
     m = analysis["metrics"]
     nyq = sr / 2.0
-    fc_orig = float(m["effective_bandwidth_hz"])
-    resample_cut = band_cap_hz is not None and fc_orig > band_cap_hz
-    fc = float(band_cap_hz) if resample_cut else fc_orig
+    fc = float(m["effective_bandwidth_hz"])
     if fc <= 0 or fc >= nyq * 0.90:
         return x, None
-    if resample_cut:
-        top = min(nyq * 0.97, sr * 0.45, 20000.0)
-    else:
-        top = min(nyq * 0.97, fc * ceiling)
+    reference = lowpass_reference_hz(sr, analysis.get("codec_baseline"))
+    target = reference - LOWPASS_FREE_HZ + LOWPASS_EXTEND_MARGIN_HZ
     out_lo = max(fc, 7000.0)
-    out_hi = min(top, min(20000.0, sr * 0.45))
+    out_hi = min(target, sr * 0.45, LOSSLESS_REFERENCE_HZ)
     if out_hi <= out_lo * 1.02:
         return x, None
 
@@ -161,11 +164,11 @@ def _extend_bandwidth(x: np.ndarray, sr: int, analysis: dict,
     return y, {
         "from_hz": round(fc, 1),
         "to_hz": round(out_hi, 1),
+        "reference_hz": round(reference, 1),
         "hf_level_dbfs": levels[0],
         "source_hz": info["source_hz"],
         "drive": info["drive"],
         "asymmetry": info["asymmetry"],
-        "resample_cut": resample_cut,
     }
 
 
@@ -232,15 +235,6 @@ def _spectral(x: np.ndarray, sr: int, analysis: dict, rng: np.random.Generator,
     actions: list[dict] = []
     y = x
 
-    # The default sample-rate cycle stops at 32 kHz, so the audio that enters
-    # this stage has no energy above 16 kHz. Treat that as a cutoff to refill
-    # even when the source itself had no lowpass finding.
-    band_cap_hz = None
-    rates = [int(r) for r in o.get("resample_rates_hz", ()) if int(r) > 0]
-    if o["resample"] and rates:
-        band_cap_hz = min(min(rates), sr) / 2.0
-    resample_cut = band_cap_hz is not None and float(m["effective_bandwidth_hz"]) > band_cap_hz
-
     if "watermark" in ids and m.get("watermark_tones"):
         y, applied = _notch_tones(y, sr, m["watermark_tones"])
         if applied:
@@ -249,26 +243,27 @@ def _spectral(x: np.ndarray, sr: int, analysis: dict, rng: np.random.Generator,
                 "Notch zero-phase pada " + ", ".join(applied)
                 + ": puncak narrow yang tidak ikut turun saat musik berhenti."))
 
-    if o["extend"] and ("lowpass" in ids or resample_cut):
-        y, ext = _extend_bandwidth(y, sr, analysis, float(o["extension_ceiling"]), rng,
-                                   band_cap_hz=band_cap_hz)
+    # HF extension answers a measured source lowpass only. A cutoff created by
+    # the sample-rate cycle is prevented by safe rate selection in that stage,
+    # never patched by synthesising harmonics back on top of it.
+    if o["extend"] and "lowpass" in ids:
+        y, ext = _extend_bandwidth(y, sr, analysis, rng)
         if ext:
             band_txt = f"{ext['from_hz']:.0f}-{ext['to_hz']:.0f} Hz"
             detail = (
-                f"HF {band_txt}, level {ext['hf_level_dbfs']} dBFS: harmonik dari "
+                f"HF {band_txt}, level {ext['hf_level_dbfs']} dBFS: harmonik sintetis dari "
                 f"waveshaping non-linear asimetris (even/odd {ext['asymmetry']:.2f}, "
                 f"drive {ext['drive']:.2f}) atas band {ext['source_hz'][0]:.0f}-"
                 f"{ext['source_hz'][1]:.0f} Hz, di-bandpass ke {band_txt} lalu dicampur "
-                f"{abs(HARMONIC_MIX_DB):.0f} dB di bawah level band sumber. "
-                f"Harmonik terikat ke nada dasar, bukan bed noise.")
-            if ext["resample_cut"]:
-                detail += (
-                    f" Siklus sample-rate membatasi Nyquist ke {ext['from_hz']:.0f} Hz; "
-                    f"harmonik mengisi kembali pita di atasnya sampai "
-                    f"{ext['to_hz']:.0f} Hz.")
-            actions.append(_action(
+                f"{abs(HARMONIC_MIX_DB):.0f} dB di bawah level band sumber. Target "
+                f"berhenti secukupnya di {ext['to_hz']:.0f} Hz (acuan lowpass "
+                f"{ext['reference_hz']:.0f} Hz). Harmonik terikat ke nada dasar, "
+                f"bukan bed noise.")
+            act = _action(
                 "spectral_bandwidth", "bandwidth", m["effective_bandwidth_hz"], ext["to_hz"],
-                detail))
+                detail)
+            act["synthetic"] = True
+            actions.append(act)
 
     if "hf_smooth" in ids:
         y, tex = _restore_texture(y, sr, analysis, rng)
@@ -356,6 +351,7 @@ def _temporal(x: np.ndarray, sr: int, analysis: dict, rng: np.random.Generator,
 # --------------------------------------------------------------------------- #
 # 3. dynamic range processing
 # --------------------------------------------------------------------------- #
+
 def _dynamic(x: np.ndarray, sr: int, analysis: dict) -> tuple[np.ndarray, dict | None]:
     m = analysis["metrics"]
     crest = float(m.get("crest_db") or 0.0)
@@ -530,27 +526,43 @@ def _warp(x: np.ndarray, sr: int, rng: np.random.Generator,
 # 7. sample-rate cycle with TPDF dither
 # --------------------------------------------------------------------------- #
 def _sample_rate_cycle(x: np.ndarray, sr: int, rng: np.random.Generator,
-                       o: dict) -> tuple[np.ndarray, dict | None]:
+                       o: dict, content_bw_hz: float | None = None
+                       ) -> tuple[np.ndarray, dict | None]:
     if x.size == 0 or float(np.max(np.abs(x))) <= 1e-12:
         return x, None
+    bw = float(content_bw_hz) if content_bw_hz else None
     y, info = dsp.sample_rate_cycle(
         x, sr, rng,
         rates=tuple(int(r) for r in o["resample_rates_hz"]),
         bits=int(o["resample_bits"]),
+        content_bw_hz=bw,
     )
     chain = info["chain_hz"]
     if len(chain) < 2 or y.shape != x.shape:
         return x, None
     dur = x.shape[0] / sr
     chain_txt = " → ".join(str(r) for r in chain)
-    lowest_nyq = min(chain) / 2.0
+    stops = chain[1:-1]
+    stage_txt = ""
+    if stops:
+        lowest = min(stops)
+        stage_txt = (f" Tahap antara terendah {lowest} Hz menjaga Nyquist ke "
+                     f"{lowest / 2.0:.0f} Hz")
+        if bw:
+            stage_txt += f" (di atas pita efektif sumber {bw:.0f} Hz)"
+        stage_txt += "."
+    skipped = info.get("skipped_hz") or []
+    skip_txt = ""
+    if skipped:
+        skip_txt = (" Tahap " + ", ".join(str(r) for r in skipped)
+                    + " Hz dilewati otomatis agar tidak memotong pita efektif sumber.")
     return y, _action(
         "sample_rate_cycle", "sisa kuantisasi tokenizer", None, info["dither_bits"],
         f"Resampling {chain_txt} Hz (durasi tetap {dur:.2f} s) dengan dither TPDF + "
         f"kuantisasi {info['dither_bits']}-bit di tiap tahap antara "
         f"(rms dither {info['dither_rms_dbfs']:.1f} dBFS): sisa kuantisasi internal "
-        f"tokenizer/neural codec diacak ulang di luar grid aslinya. "
-        f"Tahap {min(chain)} Hz membatasi Nyquist ke {lowest_nyq:.0f} Hz.")
+        f"tokenizer/neural codec diacak ulang di luar grid aslinya."
+        + stage_txt + skip_txt)
 
 
 # --------------------------------------------------------------------------- #
@@ -609,12 +621,12 @@ def repair(x: np.ndarray, sr: int, analysis: dict, **opts) -> tuple[np.ndarray, 
             actions.append(note)
 
     if o["resample"]:
-        y, note = _sample_rate_cycle(y, sr, rng, o)
+        y, note = _sample_rate_cycle(y, sr, rng, o, float(m["effective_bandwidth_hz"]))
         if note:
             actions.append(note)
 
-    # spectral runs last so its HF refill sees the 16 kHz ceiling left by the
-    # sample-rate cycle and can put harmonics back above it.
+    # spectral runs last so the resample cycle cannot move extended HF; its
+    # HF refill answers only a heavy source lowpass, never a self-made cut.
     if o["spectral"]:
         y, notes = _spectral(y, sr, analysis, rng, o)
         actions.extend(notes)
