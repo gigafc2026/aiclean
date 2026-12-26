@@ -132,3 +132,23 @@ def test_mp3_is_the_default_profile_for_cli_gui_and_engine(tmp_path) -> None:
     # lossless masters stay selectable
     assert audio.FORMATS["wav24"]["ext"] == ".wav"
     assert audio.FORMATS["wav16"]["ext"] == ".wav"
+
+
+def test_resample_cut_above_16k_is_refilled_before_mp3_export(tmp_path) -> None:
+    """The 32 kHz stop must not make the exported MP3 score worse via lowpass."""
+    from aiclean.repair import repair_file
+
+    src = tmp_path / "fullband.wav"
+    audio.save(src, F.base(), F.SR)
+    out = tmp_path / "out.mp3"
+    result = repair_file(str(src), str(out), spectral=True, temporal=False,
+                         dynamic=False, stereo=False, phase=False, warp=False)
+    after = result["after"]
+    ids = {f["id"] for f in after["findings"]}
+    assert "lowpass" not in ids, ids
+    assert after["metrics"]["effective_bandwidth_hz"] > 19000.0
+    assert after["score"] <= result["before"]["score"]
+    step = next(a for a in result["actions"] if a["step"] == "spectral_bandwidth")
+    assert "HF 16000-" in step["detail"]
+    assert "Siklus sample-rate" in step["detail"]
+    assert step["after"] > 19000.0
