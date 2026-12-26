@@ -49,18 +49,19 @@ def build_parser() -> argparse.ArgumentParser:
                    help="file keluaran (default: <nama>.clean.<ext> sesuai format)")
     r.add_argument("--json", metavar="PATH", help="tulis hasil lengkap sebagai JSON")
     r.add_argument("--skip", action="append", default=[], metavar="FITUR",
-                   choices=["spectral", "temporal", "dynamic", "stereo", "metadata",
-                            "extend", "room-tone"],
+                   choices=["spectral", "temporal", "dynamic", "stereo", "phase", "warp",
+                            "resample", "metadata", "extend", "room-tone"],
                    help="matikan satu processor (boleh diulang): spectral, temporal, "
-                        "dynamic, stereo, metadata, extend, room-tone")
+                        "dynamic, stereo, phase, warp, resample, metadata, extend, "
+                        "room-tone")
     r.add_argument("--peak", type=float, default=-1.0, metavar="DBTP",
                    help="target true peak akhir, diukur 4x oversampling "
                         "(default -1.0)")
     r.add_argument(
         "--format", choices=list(FORMATS), default="wav24", metavar="PROFIL",
         help="format keluaran: wav24 (master), wav16 (16-bit/44,1 kHz) atau "
-             "mp3 (320 kb/s) — wav16 dan mp3 menyamakan format distribusi "
-             "(default: wav24)",
+             "mp3 (CBR 320 kb/s, 44,1 kHz, stereo) — wav16 dan mp3 menyamakan "
+             "format distribusi (default: wav24)",
     )
     return p
 

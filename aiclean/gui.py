@@ -271,6 +271,15 @@ class MainWindow(QMainWindow):
                                   "agar envelope mengikuti dinamika natural."),
             ("stereo", "Stereo", "Stereo Field Correction — polaritas, balance, "
                                  "mono-kan LF, dan lebar stereo."),
+            ("phase", "Fase", "Phase Decorrelation — rantai all-pass dengan LFO "
+                                "lambat; fase antar-frekuensi bergeser tanpa ubah "
+                                "magnitudo atau keseimbangan tonal."),
+            ("warp", "Warp", "Micro Time Warp — resampling halus kurva sinus 8–12 s, "
+                               "kecepatan putar ±0,15–0,3%; blok frame watermark "
+                               "kehilangan sinkronisasi tanpa terdengar fals."),
+            ("resample", "Resample", "Sample-Rate Cycle — resampling 44,1→48→32→44,1 kHz "
+                                     "dengan dither TPDF di tiap tahap antara untuk "
+                                     "menghapus sisa kuantisasi tokenizer audio AI."),
             ("metadata", "Metadata", "Metadata Sanitization — hapus tag, encoder, "
                                      "Xing dan metadata generasi."),
         ):
@@ -291,7 +300,7 @@ class MainWindow(QMainWindow):
             self.format_combo.addItem(FORMATS[key]["label"], key)
         self.format_combo.setToolTip(
             "wav16 dan mp3 menyamakan format distribusi (44,1 kHz); "
-            "wav24 hanya untuk master.")
+            "mp3 = CBR 320 kb/s stereo; wav24 hanya untuk master lossless.")
         fmt_hint = QLabel("Metadata selalu dikosongkan.")
         fmt_hint.setObjectName("sub")
         fl2.addWidget(self.format_combo)

@@ -59,8 +59,8 @@ FORMATS: dict[str, dict] = {
               "save": {"subtype": "PCM_24"}},
     "wav16": {"ext": ".wav", "label": "WAV 16-bit/44,1 kHz", "sample_rate": 44100,
               "save": {"subtype": "PCM_16"}},
-    "mp3": {"ext": ".mp3", "label": "MP3 320 kb/s/44,1 kHz", "sample_rate": 44100,
-            "save": {"bitrate": "320k"}},
+    "mp3": {"ext": ".mp3", "label": "MP3 CBR 320 kb/s / 44,1 kHz / stereo",
+            "sample_rate": 44100, "save": {"bitrate": "320k"}},
 }
 
 
@@ -204,7 +204,9 @@ def save(path: str | os.PathLike, x: np.ndarray, sr: int, *,
         sf.write(tmp_wav, x, sr, subtype="PCM_24")
         args = [ffmpeg_bin(), "-y", "-v", "error", "-i", tmp_wav]
         if ext == ".mp3":
-            args += ["-c:a", "libmp3lame", "-b:a", bitrate]
+            # CBR 320 kb/s, stereo; -abr 0 keeps the bitrate mode constant
+            args += ["-c:a", "libmp3lame", "-b:a", bitrate, "-abr", "0",
+                     "-ac", "2"]
         elif ext in {".m4a", ".aac"}:
             args += ["-c:a", "aac", "-b:a", bitrate]
         elif ext == ".ogg":
