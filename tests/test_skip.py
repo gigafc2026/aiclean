@@ -22,7 +22,8 @@ from aiclean.repair import repair
 
 ROOT = Path(__file__).resolve().parent.parent
 
-ALL_OFF = {"spectral": False, "temporal": False, "dynamic": False, "stereo": False}
+ALL_OFF = {"spectral": False, "temporal": False, "dynamic": False, "stereo": False,
+           "phase": False, "warp": False, "resample": False}
 
 # feature -> (fixture, step that the feature produces)
 FEATURE_CASES = {
@@ -30,6 +31,8 @@ FEATURE_CASES = {
     "temporal": ("machine_grid", "temporal_shift"),
     "dynamic": ("dynamic_range", "dynamic_range"),
     "stereo": ("stereo_duplicate", "stereo_field"),
+    "warp": ("dynamic_range", "micro_warp"),
+    "resample": ("dynamic_range", "sample_rate_cycle"),
 }
 
 
@@ -118,11 +121,16 @@ def test_strip_all_metadata_clears_tags(tmp_path: Path) -> None:
     ("spectral", "spectral_bandwidth"),
     ("stereo", "stereo_field"),
     ("dynamic", "dynamic_range"),
+    ("phase", "phase_decorrelate"),
+    ("warp", "micro_warp"),
+    ("resample", "sample_rate_cycle"),
 ])
 def test_cli_skip_flag(tmp_path: Path, flag: str, forbidden: str) -> None:
     """`--skip X` must be visible in the JSON the CLI writes."""
     fixture = {"spectral": "hf_void", "temporal": "machine_grid",
-               "stereo": "stereo_duplicate", "dynamic": "dynamic_range"}[flag]
+               "stereo": "stereo_duplicate", "dynamic": "dynamic_range",
+               "phase": "dynamic_range", "warp": "dynamic_range",
+               "resample": "dynamic_range"}[flag]
     src = tmp_path / "in.wav"
     audio.save(src, _src(fixture), F.SR)
     report = tmp_path / "out.json"

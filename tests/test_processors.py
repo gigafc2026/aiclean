@@ -1,4 +1,4 @@
-"""Golden-fixture regression tests for the five processors.
+"""Golden-fixture regression tests for the processors.
 
 Every case is synthesised from a fixed seed (see tests/fixtures.py), so a change
 in a processor shows up as a changed measurement or a missing step, never as
@@ -23,11 +23,16 @@ GOLDEN = json.loads(GOLDEN_PATH.read_text()) if GOLDEN_PATH.exists() else {}
 
 # one processor at a time, so a failure names the processor that moved
 ISOLATED = {
-    "hf_void": {"spectral": True, "temporal": False, "dynamic": False, "stereo": False},
-    "digital_silence": {"spectral": True, "temporal": False, "dynamic": False, "stereo": False},
-    "machine_grid": {"spectral": False, "temporal": True, "dynamic": False, "stereo": False},
-    "stereo_duplicate": {"spectral": False, "temporal": False, "dynamic": False, "stereo": True},
-    "dynamic_range": {"spectral": False, "temporal": False, "dynamic": True, "stereo": False},
+    "hf_void": {"spectral": True, "temporal": False, "dynamic": False, "stereo": False,
+                "phase": False, "warp": False, "resample": False},
+    "digital_silence": {"spectral": True, "temporal": False, "dynamic": False, "stereo": False,
+                        "phase": False, "warp": False, "resample": False},
+    "machine_grid": {"spectral": False, "temporal": True, "dynamic": False, "stereo": False,
+                     "phase": False, "warp": False, "resample": False},
+    "stereo_duplicate": {"spectral": False, "temporal": False, "dynamic": False, "stereo": True,
+                         "phase": False, "warp": False, "resample": False},
+    "dynamic_range": {"spectral": False, "temporal": False, "dynamic": True, "stereo": False,
+                      "phase": False, "warp": False, "resample": False},
 }
 
 
@@ -63,7 +68,7 @@ def test_fixture_triggers_its_finding(name: str) -> None:
 
 @pytest.mark.parametrize("name", list(ISOLATED))
 def test_processor_fires_only_when_needed(name: str) -> None:
-    """With the other four disabled, the intended processor must be the one that ran."""
+    """With the other processors disabled, the intended one must be the one that ran."""
     _, _, actions, _ = _run(name)
     steps = [a["step"] for a in actions]
     if name == "dynamic_range":

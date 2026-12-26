@@ -14,7 +14,7 @@ Dua hal yang dilakukan engine:
   artefak permukaan, termasuk kerusakan codec) dan `skor artefak generator`
   (subset temuan permukaan yang paling sering berkorelasi dengan keluaran
   generator — bukan klasifikasi asal-usul berkas).
-- **Perbaikan** — menjalankan lima processor, mengekspor ke format distribusi,
+- **Perbaikan** — menjalankan delapan processor, mengekspor ke format distribusi,
   lalu mengukur ulang berkas hasilnya dan menampilkan perbandingan
   sebelum/sesudah.
 
@@ -80,7 +80,7 @@ python -m aiclean repair lagu.mp3 --format wav24 --peak -2.0 --json laporan.json
 | `file` | Berkas sumber. |
 | `-o, --output PATH` | Berkas keluaran. Default: `<nama>.clean.<ext>` di folder yang sama, ekstensi mengikuti profil format. |
 | `--format PROFIL` | `wav24` (default), `wav16`, atau `mp3` — lihat tabel di bawah. |
-| `--skip FITUR` | Matikan satu processor; boleh diulang. Pilihan: `spectral`, `temporal`, `dynamic`, `stereo`, `metadata`, `extend`, `room-tone`. |
+| `--skip FITUR` | Matikan satu processor; boleh diulang. Pilihan: `spectral`, `temporal`, `dynamic`, `stereo`, `phase`, `warp`, `resample`, `metadata`, `extend`, `room-tone`. |
 | `--peak DBTP` | Target true peak akhir (diukur dengan oversampling 4×, bukan peak per-sample), default `-1.0`. |
 | `--json PATH` | Tulis hasil lengkap (sebelum, sesudah, daftar langkah) sebagai JSON. |
 
@@ -149,20 +149,28 @@ Nilai yang diharapkan tersimpan di `tests/golden/processors.json`. Kalau
 perubahan processor memang disengaja, perbarui dengan
 `python tests/make_golden.py` dan sertakan diff JSON-nya di commit.
 
-## Lima fitur pemrosesan
+## Delapan fitur pemrosesan
 
 Setiap processor hanya bekerja kalau temuannya ada; kalau sinyal sudah wajar,
-langkah tersebut dilewati dan tidak muncul di daftar langkah.
+langkah tersebut dilewati dan tidak muncul di daftar langkah. Pengecualiannya
+Phase Decorrelation, Micro Time Warp, dan Sample-Rate Cycle: AIClean tidak
+mengukur keteraturan fase, sinkronisasi frame watermark, atau jejak kuantisasi
+tokenizer, jadi ketiganya berjalan pada setiap berkas selama aktif dan bisa
+dimatikan dengan `--skip phase` / `--skip warp` / `--skip resample` atau
+checkbox **Fase** / **Warp** / **Resample** di GUI.
 
 | Fitur | Yang diperbaiki |
 | --- | --- |
-| **Spectral Artifact Removal** | Notch zero-phase pada nada watermark yang tetap muncul di frame sepi; mengisi HF di atas cutoff codec dengan bed HF yang di-anchor di cutoff dan teksturnya diambil dari band di bawahnya; memulihkan tekstur 8–16 kHz yang diratakan vocoder; menambahkan room tone `-72 dBFS` bila ada senyap digital. |
+| **Spectral Artifact Removal** | Notch zero-phase pada nada watermark yang tetap muncul di frame sepi; mengisi HF di atas cutoff codec dan tekstur 7–16 kHz yang diratakan vocoder dengan harmonik hasil waveshaping non-linear asimetris (saturasi bahkan/ganjil) atas band 3–7 kHz yang di-bandpass ke 7–16 kHz — harmonik terikat ke nada dasar sumber, bukan bed noise dari band bawah; menambahkan room tone `-72 dBFS` bila ada senyap digital. |
 | **Temporal Pattern Normalization** | Menggeser tiap transien secara acak (σ ±beberapa ms, total dibatasi) pada berkas yang grid onset-nya terlalu presisi, sehingga jarak antar-hit tidak lagi jatuh di satu kisi. Tempo per interval dibatasi 4% agar tidak terdengar sebagai ubahan pitch. Berkas yang sudah ireguler dibiarkan. |
 | **Dynamic Range Processing** | Ekspansi mikro-dinamis berbasis envelope follower 50 ms: transien dan decay mengikuti dinamika alami, bukan envelope rata. Besaran `k` menyesuaikan crest factor sumber. |
 | **Metadata Sanitization** | Menghapus seluruh tag kontainer (ID3v1/ID3v2, Xing, tag encoder dan penanda model) saat encode, lalu memeriksa ulang berkas keluaran dan membersihkan sisa tag bila ada. Langkah ini mencatat tag sumber yang dibuang. |
 | **Stereo Field Correction** | Membalik polaritas kanal bila korelasinya negatif, mengoreksi balance yang timpang, menjadikan side channel di bawah 120 Hz mono, dan menyesuaikan lebar stereo menuju korelasi target `0.55` — hanya bila citra stereo memang tidak wajar (korelasi > 0.90 atau < 0.30, atau kanal duplikat). |
+| **Phase Decorrelation** | Rantai 8 all-pass orde-1 dengan corner 150 Hz–12 kHz; tiap corner diayun LFO 0,1–0,5 Hz sebesar ±0,5 oktaf. Hubungan fase antar-frekuensi bergeser halus sehingga pola fase yang terlalu teratur pecah, tanpa mengubah magnitudo, RMS, atau keseimbangan tonal (respons magnitudo all-pass = 1). |
+| **Micro Time Warp** | Resampling halus dengan kurva sinus lambat bersiklus 8–12 s; kecepatan putar bergeser ±0,15–0,3% (sekitar 3–5 sen) dari nilai normal tanpa mengubah durasi atau jumlah sampel, dengan interpolasi kubik dan satu peta waktu untuk kedua kanal. Pergeseran pitch sekecil ini tidak terdengar fals, tetapi menurunkan sinkronisasi blok frame decoder watermark yang tersebar di seluruh pita frekuensi. |
+| **Sample-Rate Cycle** | Siklus sample rate non-kelipatan 44,1 → 48 → 32 → 44,1 kHz; tiap tahap antara diberi dither TPDF ±1 LSB lalu dikuantisasi ke 16-bit, sehingga residu kuantisasi internal tokenizer/neural codec (EnCodec, DAC, dan sejenisnya) diacak ulang di luar grid aslinya. Durasi dan jumlah sampel tetap. Tahap 32 kHz membatasi Nyquist ke 16 kHz. |
 
-Di luar lima fitur itu ada perawatan kecil yang otomatis: pembuangan DC offset
+Di luar delapan fitur itu ada perawatan kecil yang otomatis: pembuangan DC offset
 dan rumble di bawah 22 Hz, penurunan level bila true peak di atas target,
 normalisasi true peak akhir ke `--peak` (default `-1.0 dBTP`), dan pengaman hard
 clip.
@@ -176,10 +184,12 @@ Format dipilih di CLI (`--format`) atau di dropdown GUI. Semua profil memakai
 | --- | --- | --- | --- |
 | `wav24` | `.wav` | PCM 24-bit / 44,1 kHz | Master (default). Kualitas penuh untuk diproses atau di-mastering lagi. |
 | `wav16` | `.wav` | PCM 16-bit / 44,1 kHz | Distribusi lossless, format WAV yang lazim dirilis. |
-| `mp3` | `.mp3` | MP3 320 kb/s / 44,1 kHz | Distribusi lossy seperti yang benar-benar diunggah ke platform. |
+| `mp3` | `.mp3` | MP3 CBR 320 kb/s / 44,1 kHz / stereo | Distribusi lossy seperti yang benar-benar diunggah ke platform. |
 
 `wav16` dan `mp3` menyeragamkan format ke bentuk distribusi; `wav24` menyimpan
-lebih banyak headroom bit untuk master. Bila sample rate sumber bukan 44,1 kHz,
+lebih banyak headroom bit untuk master. Profil `mp3` selalu CBR 320 kb/s,
+44,1 kHz, dan dua kanal (stereo) — sumber mono direplikasi ke stereo. MP3 tetap
+lossy; untuk keluaran lossless pakai `wav24` atau `wav16`. Bila sample rate sumber bukan 44,1 kHz,
 berkas di-resample lebih dulu dan true peak diukur ulang setelah resample serta
 setelah encode agar target `--peak` tetap tepat.
 
