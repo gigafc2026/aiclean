@@ -43,3 +43,20 @@ def test_moving_midband_with_pasted_hf_is_still_flagged() -> None:
     """The gate must not silence the case the finding exists for."""
     ids = {f["id"] for f in analyze(_hf_pasted_on_moving_bed(), F.SR)["findings"]}
     assert "hf_decoupled" in ids, ids
+
+
+def _rolled_off(cutoff_hz: float) -> np.ndarray:
+    x = F.base()
+    sos = signal.butter(8, cutoff_hz / (F.SR / 2.0), btype="lowpass", output="sos")
+    return signal.sosfiltfilt(sos, x, axis=0)
+
+
+def test_mild_top_rolloff_is_not_a_lowpass_finding() -> None:
+    """17.6 kHz sits in the 3 kHz free zone below the 20 kHz lossless reference."""
+    ids = {f["id"] for f in analyze(_rolled_off(17600.0), F.SR)["findings"]}
+    assert "lowpass" not in ids, ids
+
+
+def test_heavy_brickwall_is_still_a_lowpass_finding() -> None:
+    ids = {f["id"] for f in analyze(F.hf_void(), F.SR)["findings"]}
+    assert "lowpass" in ids, ids

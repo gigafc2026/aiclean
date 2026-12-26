@@ -32,7 +32,8 @@ def _clean(payload):
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="aiclean",
-        description="Deteksi dan hapus artefak deteksi AI pada file audio.",
+        description="Ukur dan rapikan artefak permukaan audio; skor bukan penilaian "
+                    "asal-usul atau bukti buatan AI.",
     )
     p.add_argument("--version", action="version", version=f"aiclean {__version__}")
     sub = p.add_subparsers(dest="command", required=True)

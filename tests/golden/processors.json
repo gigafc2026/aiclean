@@ -17,17 +17,17 @@
       "normalize"
     ],
     "metrics": {
-      "effective_bandwidth_hz": 15848.4,
+      "effective_bandwidth_hz": 17721.8,
       "hf_void_db": 64.9,
       "digital_silence_ratio": 0.0,
       "onset_cv": 0.0,
       "grid_lock": 0.0,
       "stereo_correlation": 0.7846,
       "crest_db": 9.69,
-      "true_peak_dbtp": -4.1,
+      "true_peak_dbtp": -4.11,
       "lufs_i": -11.65
     },
-    "score": 35.3,
+    "score": 14.7,
     "generator_score": 0.0
   },
   "digital_silence": {

@@ -1,4 +1,4 @@
-"""aiclean - find and remove AI-detection artifacts in audio files."""
+"""aiclean - measure and clean surface artifacts in audio files."""
 
 from .analyze import analyze, analyze_file
 from .repair import repair, repair_file

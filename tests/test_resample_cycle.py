@@ -1,9 +1,11 @@
-"""Sample-rate cycle with TPDF dither, and the MP3 CBR 320 stereo export.
+"""Sample-rate cycle with TPDF dither, safe rate selection, and MP3 export.
 
 Neural codecs leave quantisation traces on their own sample-rate grid. A round
-trip through unrelated grids (44.1 -> 48 -> 32 -> 44.1 kHz), dithering and
-requantising between hops, randomises those traces. The MP3 profile must stay
-CBR 320 kb/s, 44.1 kHz and stereo even for a mono source.
+trip through unrelated grids (44.1 -> 48 -> 40 -> 44.1 kHz, dropping any stop
+whose Nyquist would cut the source band), dithering and requantising between
+hops, randomises those traces. The cycle must not cut existing bandwidth and
+must not trigger synthetic HF refill. The MP3 profile must stay CBR 320 kb/s,
+44.1 kHz and stereo even for a mono source.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from scipy import signal
 
 import fixtures as F
 from aiclean import audio, dsp
-from aiclean.analyze import analyze
+from aiclean.analyze import analyze, analyze_file
 from aiclean.repair import repair
 
 
@@ -36,8 +38,14 @@ def test_tpdf_dither_is_triangular_and_lands_on_the_lsb_grid() -> None:
 
 def test_sample_rate_cycle_runs_chain_keeps_length_level_and_stereo() -> None:
     x = F.base()
-    y, info = dsp.sample_rate_cycle(x, F.SR, np.random.default_rng(F.SEED))
-    assert info["chain_hz"] == [44100, 48000, 32000, 44100]
+    before = analyze(x, F.SR)
+    y, info = dsp.sample_rate_cycle(
+        x, F.SR, np.random.default_rng(F.SEED),
+        content_bw_hz=float(before["metrics"]["effective_bandwidth_hz"]),
+    )
+    # F.base() reaches 22.05 kHz, so the 40 kHz stop (Nyquist 20 kHz) is skipped
+    assert info["chain_hz"] == [44100, 48000, 44100]
+    assert info["skipped_hz"] == [40000]
     assert info["dither_bits"] == 16
     assert y.shape == x.shape
     assert not np.array_equal(x, y)
@@ -47,16 +55,36 @@ def test_sample_rate_cycle_runs_chain_keeps_length_level_and_stereo() -> None:
     )
     assert abs(rms_delta) < 0.25, rms_delta
 
-    before, after = analyze(x, F.SR)["metrics"], analyze(y, F.SR)["metrics"]
+    after = analyze(y, F.SR)["metrics"]
+    before = before["metrics"]
     assert abs(after["lufs_i"] - before["lufs_i"]) < 0.25
     assert abs(after["stereo_correlation"] - before["stereo_correlation"]) < 0.02
-    # the 32 kHz stop limits Nyquist to 16 kHz: energy well above it disappears
+    # no stage with Nyquist below 22.05 kHz remains: 18-21 kHz must survive
     f, p0 = signal.welch(x.mean(axis=1), fs=F.SR, nperseg=8192)
     _, p1 = signal.welch(y.mean(axis=1), fs=F.SR, nperseg=8192)
     top = (f >= 18000) & (f <= 21000)
     drop = 10.0 * np.log10(max(float(np.mean(p0[top])), 1e-30)) - \
         10.0 * np.log10(max(float(np.mean(p1[top])), 1e-30))
-    assert drop > 25.0, drop
+    assert abs(drop) < 3.0, drop
+
+
+def test_cycle_keeps_40k_stage_when_the_source_band_fits() -> None:
+    x = F.base()
+    _, info = dsp.sample_rate_cycle(
+        x, F.SR, np.random.default_rng(F.SEED), content_bw_hz=17743.0,
+    )
+    assert info["chain_hz"] == [44100, 48000, 40000, 44100]
+    assert info["skipped_hz"] == []
+
+
+def test_cycle_skips_any_stage_that_would_cut_the_source_band() -> None:
+    x = F.base()
+    _, info = dsp.sample_rate_cycle(
+        x, F.SR, np.random.default_rng(F.SEED),
+        rates=(48000, 32000, 44100), content_bw_hz=17743.0,
+    )
+    assert info["chain_hz"] == [44100, 48000, 44100]
+    assert info["skipped_hz"] == [32000]
 
 
 def test_sample_rate_cycle_is_deterministic_with_fixed_seed() -> None:
@@ -74,9 +102,18 @@ def test_repair_reports_cycle_step_and_skip_turns_it_off() -> None:
                 phase=False, warp=False)
     y, actions = repair(x, F.SR, before, **base)
     step = next(a for a in actions if a["step"] == "sample_rate_cycle")
-    assert "44100 → 48000 → 32000 → 44100 Hz" in step["detail"]
+    assert "44100 → 48000 → 44100 Hz" in step["detail"]
+    assert "40000 Hz dilewati" in step["detail"]
     assert "TPDF" in step["detail"]
     assert y.shape == x.shape
+
+    # when the source band fits under 20 kHz, the 40 kHz stop is kept
+    low = F.hf_void()
+    low_before = analyze(low, F.SR)
+    _, low_actions = repair(low, F.SR, low_before, **base)
+    low_step = next(a for a in low_actions if a["step"] == "sample_rate_cycle")
+    assert "44100 → 48000 → 40000 → 44100 Hz" in low_step["detail"]
+    assert "dilewati" not in low_step["detail"]
 
     _, off = repair(x, F.SR, before, **base, resample=False)
     assert "sample_rate_cycle" not in [a["step"] for a in off]
@@ -134,8 +171,8 @@ def test_mp3_is_the_default_profile_for_cli_gui_and_engine(tmp_path) -> None:
     assert audio.FORMATS["wav16"]["ext"] == ".wav"
 
 
-def test_resample_cut_above_16k_is_refilled_before_mp3_export(tmp_path) -> None:
-    """The 32 kHz stop must not make the exported MP3 score worse via lowpass."""
+def test_fullband_mp3_export_needs_no_synthetic_hf_after_cycle(tmp_path) -> None:
+    """The safe cycle must not cut the band or trigger an HF refill."""
     from aiclean.repair import repair_file
 
     src = tmp_path / "fullband.wav"
@@ -143,12 +180,67 @@ def test_resample_cut_above_16k_is_refilled_before_mp3_export(tmp_path) -> None:
     out = tmp_path / "out.mp3"
     result = repair_file(str(src), str(out), spectral=True, temporal=False,
                          dynamic=False, stereo=False, phase=False, warp=False)
+    steps = [a["step"] for a in result["actions"]]
+    assert "sample_rate_cycle" in steps, steps
+    assert "spectral_bandwidth" not in steps, steps
+    cycle = next(a for a in result["actions"] if a["step"] == "sample_rate_cycle")
+    assert "44100 → 48000 → 44100 Hz" in cycle["detail"]
+    assert "40000 Hz dilewati" in cycle["detail"]
     after = result["after"]
     ids = {f["id"] for f in after["findings"]}
     assert "lowpass" not in ids, ids
     assert after["metrics"]["effective_bandwidth_hz"] > 19000.0
     assert after["score"] <= result["before"]["score"]
-    step = next(a for a in result["actions"] if a["step"] == "spectral_bandwidth")
-    assert "HF 16000-" in step["detail"]
-    assert "Siklus sample-rate" in step["detail"]
-    assert step["after"] > 19000.0
+
+
+def test_mild_top_rolloff_gets_no_lowpass_or_synthetic_refill(tmp_path) -> None:
+    """17 kHz rolloff on MP3 192/320 stays inside the 3 kHz free zone."""
+    from aiclean.repair import repair_file
+
+    x = F.base()
+    sos = signal.butter(8, 17000.0 / (F.SR / 2.0), btype="lowpass", output="sos")
+    rolled = signal.sosfiltfilt(sos, x, axis=0)
+    paths = {}
+    deficits = []
+    for bitrate in ("192k", "320k"):
+        path = tmp_path / f"mild{bitrate[:-1]}.mp3"
+        audio.save(path, rolled, F.SR, bitrate=bitrate)
+        paths[bitrate] = path
+        report = analyze_file(str(path))
+        ids = {f["id"] for f in report["findings"]}
+        assert "lowpass" not in ids, (path.name, ids)
+        m = report["metrics"]
+        deficit = m["codec_expected_bandwidth_hz"] - m["effective_bandwidth_hz"]
+        assert deficit < 3000.0, (path.name, deficit)
+        deficits.append(deficit)
+    assert deficits[0] < deficits[1]
+
+    src = paths["192k"]
+    out = tmp_path / "mild.clean.mp3"
+    result = repair_file(str(src), str(out), temporal=False, dynamic=False,
+                         stereo=False, phase=False, warp=False)
+    steps = [a["step"] for a in result["actions"]]
+    assert "spectral_bandwidth" not in steps, steps
+    cycle = next(a for a in result["actions"] if a["step"] == "sample_rate_cycle")
+    assert "44100 → 48000 → 40000 → 44100 Hz" in cycle["detail"]
+    after = result["after"]
+    ids = {f["id"] for f in after["findings"]}
+    assert "lowpass" not in ids, ids
+    assert after["metrics"]["effective_bandwidth_hz"] > 17000.0
+
+
+def test_heavy_lowpass_refill_is_synthetic_and_stops_at_target() -> None:
+    x = F.hf_void()
+    before = analyze(x, F.SR)
+    assert "lowpass" in {f["id"] for f in before["findings"]}
+    y, actions = repair(x, F.SR, before, temporal=False, dynamic=False,
+                        stereo=False, phase=False, warp=False)
+    step = next(a for a in actions if a["step"] == "spectral_bandwidth")
+    assert step.get("synthetic") is True
+    assert "sintetis" in step["detail"]
+    after = analyze(y, F.SR)
+    ids = {f["id"] for f in after["findings"]}
+    assert "lowpass" not in ids, ids
+    assert after["metrics"]["effective_bandwidth_hz"] > before["metrics"]["effective_bandwidth_hz"] + 1500.0
+    # 20 kHz lossless reference - 3 kHz free zone + 250 Hz margin, not the top of the band
+    assert step["after"] == pytest.approx(17250.0, abs=0.1)

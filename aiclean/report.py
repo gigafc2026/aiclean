@@ -106,14 +106,16 @@ def analysis_report(a: dict[str, Any]) -> str:
         out.append(f"    {LABELS.get(key, key):<26}: {_fmt(key, m[key])}")
     out.append("")
     out.append("  SKOR")
-    out.append(f"    Artefak total     : {a['score']:5.1f}/100  {bar(a['score'])}  {a['verdict']}")
-    out.append(f"    Artefak generator : {a['generator_score']:5.1f}/100  {bar(a['generator_score'])}  {a['generator_verdict']}")
+    out.append(f"    {'Artefak total':<23}: {a['score']:5.1f}/100  {bar(a['score'])}  {a['verdict']}")
+    out.append(f"    {'Artefak pola generatif':<23}: {a['generator_score']:5.1f}/100  {bar(a['generator_score'])}  {a['generator_verdict']}")
+    out.append("    Catatan: artefak pola generatif = subset artefak permukaan (indikatif),")
+    out.append("    bukan penilaian asal-usul atau bukti audio buatan AI.")
     out.append("")
     if a["findings"]:
         out.append("  TEMUAN")
         for f in a["findings"]:
             origin = {
-                "generator": "AKAR-GENERATOR",
+                "generator": "pola generatif",
                 "codec": "codec/encoding",
                 "mastering": "mastering",
             }.get(f["origin"], f["origin"])
@@ -166,10 +168,11 @@ def comparison_report(r: dict[str, Any]) -> str:
             bstr, astr, dstr = f"{bv:,.2f}", f"{av:,.2f}", f"{d:+,.2f}"
         out.append(f"  {LABELS.get(key, key):<26} {bstr:>13} {astr:>13}   {dstr:>10}")
     out.append("")
-    out.append(f"  Skor artefak total     : {b['score']:.1f}  ->  {a['score']:.1f}"
+    out.append(f"  {'Skor artefak total':<23}: {b['score']:.1f}  ->  {a['score']:.1f}"
                f"   ({a['score']-b['score']:+.1f})")
-    out.append(f"  Skor artefak generator : {b['generator_score']:.1f}  ->  {a['generator_score']:.1f}"
+    out.append(f"  {'Artefak pola generatif':<23}: {b['generator_score']:.1f}  ->  {a['generator_score']:.1f}"
                f"   ({a['generator_score']-b['generator_score']:+.1f})")
+    out.append("  (indikatif; kedua skor = artefak permukaan, bukan penilaian asal-usul)")
     out.append("")
     if r["actions"]:
         out.append("  LANGKAH PERBAIKAN")

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "aiclean"
 version = "0.1.0"
-description = "Detect and remove AI-detection artifacts in audio files"
+description = "Measure and clean surface artifacts in audio files; scores are not proof of AI origin"
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.24",

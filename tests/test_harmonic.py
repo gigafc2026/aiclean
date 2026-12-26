@@ -72,6 +72,8 @@ def test_bandwidth_extension_mixes_shaped_harmonics_not_noise() -> None:
     assert "waveshaping" in step["detail"]
     assert "3000-7000 Hz" in step["detail"]
     assert "bed noise" in step["detail"]
+    assert "sintetis" in step["detail"]
+    assert step.get("synthetic") is True
 
 
 def test_texture_restore_also_uses_shaped_harmonics() -> None:
