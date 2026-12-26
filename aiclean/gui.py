@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from .analyze import analyze_file
-from .audio import FORMATS, output_path
+from .audio import DEFAULT_FORMAT, FORMATS, output_path
 from .repair import repair_file
 from .report import LABELS, ORDER, _fmt
 
@@ -298,9 +298,12 @@ class MainWindow(QMainWindow):
         self.format_combo = QComboBox()
         for key in FORMATS:
             self.format_combo.addItem(FORMATS[key]["label"], key)
+        default_idx = self.format_combo.findData(DEFAULT_FORMAT)
+        if default_idx >= 0:
+            self.format_combo.setCurrentIndex(default_idx)
         self.format_combo.setToolTip(
-            "wav16 dan mp3 menyamakan format distribusi (44,1 kHz); "
-            "mp3 = CBR 320 kb/s stereo; wav24 hanya untuk master lossless.")
+            "mp3 (default) = CBR 320 kb/s, 44,1 kHz, stereo; "
+            "wav24 dan wav16 tetap tersedia untuk master lossless.")
         fmt_hint = QLabel("Metadata selalu dikosongkan.")
         fmt_hint.setObjectName("sub")
         fl2.addWidget(self.format_combo)

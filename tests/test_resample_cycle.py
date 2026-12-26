@@ -104,3 +104,31 @@ def test_mp3_export_is_cbr_320_44100_stereo(tmp_path) -> None:
     # CBR: the file size matches 320 kb/s over its duration
     kbps = os.path.getsize(out) * 8.0 / info.duration_s / 1000.0
     assert kbps == pytest.approx(320.0, abs=8.0)
+
+
+def test_mp3_is_the_default_profile_for_cli_gui_and_engine(tmp_path) -> None:
+    from aiclean.cli import build_parser
+    from aiclean.repair import repair_file
+
+    assert audio.DEFAULT_FORMAT == "mp3"
+    cli = build_parser().parse_args(["repair", "lagu.flac"])
+    assert cli.format == "mp3"
+
+    # engine default export without out_format lands on .mp3, 44.1 kHz stereo CBR 320
+    src = tmp_path / "in.wav"
+    audio.save(src, F.base(), F.SR)
+    dst = tmp_path / "default-export"
+    result = repair_file(str(src), str(dst), spectral=False, temporal=False,
+                         dynamic=False, stereo=False, phase=False, warp=False,
+                         resample=False)
+    out = tmp_path / "default-export.mp3"
+    assert result["format"] == "mp3"
+    assert result["output"] == str(out)
+    assert out.is_file()
+    info = audio.probe(out)
+    assert info.sample_rate == 44100
+    assert info.channels == 2
+    assert info.bitrate_kbps == pytest.approx(320.0, abs=1.0)
+    # lossless masters stay selectable
+    assert audio.FORMATS["wav24"]["ext"] == ".wav"
+    assert audio.FORMATS["wav16"]["ext"] == ".wav"

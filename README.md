@@ -79,7 +79,7 @@ python -m aiclean repair lagu.mp3 --format wav24 --peak -2.0 --json laporan.json
 | --- | --- |
 | `file` | Berkas sumber. |
 | `-o, --output PATH` | Berkas keluaran. Default: `<nama>.clean.<ext>` di folder yang sama, ekstensi mengikuti profil format. |
-| `--format PROFIL` | `wav24` (default), `wav16`, atau `mp3` — lihat tabel di bawah. |
+| `--format PROFIL` | `mp3` (default; CBR 320 kb/s, 44,1 kHz, stereo), `wav24`, atau `wav16` — lihat tabel di bawah. |
 | `--skip FITUR` | Matikan satu processor; boleh diulang. Pilihan: `spectral`, `temporal`, `dynamic`, `stereo`, `phase`, `warp`, `resample`, `metadata`, `extend`, `room-tone`. |
 | `--peak DBTP` | Target true peak akhir (diukur dengan oversampling 4×, bukan peak per-sample), default `-1.0`. |
 | `--json PATH` | Tulis hasil lengkap (sebelum, sesudah, daftar langkah) sebagai JSON. |
@@ -182,16 +182,16 @@ Format dipilih di CLI (`--format`) atau di dropdown GUI. Semua profil memakai
 
 | Profil | Ekstensi | Encoding | Untuk |
 | --- | --- | --- | --- |
-| `wav24` | `.wav` | PCM 24-bit / 44,1 kHz | Master (default). Kualitas penuh untuk diproses atau di-mastering lagi. |
+| `mp3` | `.mp3` | MP3 CBR 320 kb/s / 44,1 kHz / stereo | Default. Distribusi lossy seperti yang benar-benar diunggah ke platform. |
+| `wav24` | `.wav` | PCM 24-bit / 44,1 kHz | Master lossless. Kualitas penuh untuk diproses atau di-mastering lagi. |
 | `wav16` | `.wav` | PCM 16-bit / 44,1 kHz | Distribusi lossless, format WAV yang lazim dirilis. |
-| `mp3` | `.mp3` | MP3 CBR 320 kb/s / 44,1 kHz / stereo | Distribusi lossy seperti yang benar-benar diunggah ke platform. |
 
-`wav16` dan `mp3` menyeragamkan format ke bentuk distribusi; `wav24` menyimpan
-lebih banyak headroom bit untuk master. Profil `mp3` selalu CBR 320 kb/s,
-44,1 kHz, dan dua kanal (stereo) — sumber mono direplikasi ke stereo. MP3 tetap
-lossy; untuk keluaran lossless pakai `wav24` atau `wav16`. Bila sample rate sumber bukan 44,1 kHz,
-berkas di-resample lebih dulu dan true peak diukur ulang setelah resample serta
-setelah encode agar target `--peak` tetap tepat.
+Format default di CLI dan GUI adalah `mp3`: selalu CBR 320 kb/s, 44,1 kHz, dan
+dua kanal (stereo) — sumber mono direplikasi ke stereo. `wav24` dan `wav16`
+tetap tersedia untuk master lossless; `wav24` menyimpan lebih banyak headroom
+bit. MP3 tetap lossy. Bila sample rate sumber bukan 44,1 kHz, berkas di-resample
+lebih dulu dan true peak diukur ulang setelah resample serta setelah encode
+agar target `--peak` tetap tepat.
 
 ## Skor dan verdict
 
