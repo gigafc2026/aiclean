@@ -41,7 +41,7 @@ COMPARE_KEYS = [
 ]
 
 ORIGIN_ID = {
-    "generator": "Generator",
+    "generator": "Pola generatif",
     "codec": "Codec",
     "mastering": "Mastering",
 }
@@ -121,7 +121,7 @@ class RepairWorker(QThread):
     def run(self) -> None:
         try:
             self.done.emit(repair_file(self.src, self.dst, **self.opts))
-        except Exception as exc:
+        except Exception as exc:  # surfaced to the user, not swallowed
             self.failed.emit(f"{type(exc).__name__}: {exc}")
 
 
@@ -218,7 +218,7 @@ class MainWindow(QMainWindow):
 
         file_card = QFrame()
         file_card.setObjectName("card")
-        fl = QHBoxLayout(file_card)
+        fl = QVBoxLayout(file_card)
         fl.setContentsMargins(16, 12, 16, 12)
         fl.setSpacing(10)
         self.path_edit = QLineEdit()
@@ -241,18 +241,19 @@ class MainWindow(QMainWindow):
         scores.setSpacing(14)
         self.card_total = ScoreCard("Skor artefak permukaan",
                                     "Semua artefak yang terukur, termasuk kerusakan codec.")
-        self.card_gen = ScoreCard("Artefak generator (indikatif)",
-                                  "Petunjuk saja: watermark, senyap digital, kanal "
-                                  "duplikat, HF terlalu halus — bukan klasifikasi "
-                                  "asal-usul.")
+        self.card_gen = ScoreCard("Artefak pola generatif (indikatif)",
+                                  "Subset temuan permukaan yang sering muncul pada "
+                                  "keluaran model generatif; petunjuk saja, bukan "
+                                  "klasifikasi asal-usul.")
         scores.addWidget(self.card_total)
         scores.addWidget(self.card_gen)
         lay.addLayout(scores)
 
         # Same wording as the README: a verdict summarises measured surface
         # artifacts. It does not say who or what made the audio.
-        self.warn = QLabel("Verdict = ringkasan artefak permukaan yang terukur, "
-                           "bukan bukti audio dibuat manusia atau AI.")
+        self.warn = QLabel("Verdict dan kedua skor = ringkasan artefak permukaan yang "
+                           "terukur, bukan bukti audio dibuat manusia atau AI. Skor 0,0 "
+                           "tidak menjamin lolos detektor pihak lain.")
         self.warn.setObjectName("sub")
         self.warn.setWordWrap(True)
         lay.addWidget(self.warn)
@@ -264,7 +265,8 @@ class MainWindow(QMainWindow):
         self.checks: dict[str, QCheckBox] = {}
         for key, label, tip in (
             ("spectral", "Spectral", "Spectral Artifact Removal — notch nada watermark, "
-                                   "isi HF di atas cutoff codec, kembalikan tekstur HF."),
+                                   "isi HF sintetis hanya untuk lowpass berat, "
+                                   "kembalikan tekstur HF."),
             ("temporal", "Temporal", "Temporal Pattern Normalization — micro-warp "
                                    "±3,5 ms untuk memecah grid onset yang terlalu presisi."),
             ("dynamic", "Dynamic", "Dynamic Range Processing — ekspansi mikro-dinamis "
@@ -277,7 +279,8 @@ class MainWindow(QMainWindow):
             ("warp", "Warp", "Micro Time Warp — resampling halus kurva sinus 8–12 s, "
                                "kecepatan putar ±0,15–0,3%; blok frame watermark "
                                "kehilangan sinkronisasi tanpa terdengar fals."),
-            ("resample", "Resample", "Sample-Rate Cycle — resampling 44,1→48→32→44,1 kHz "
+            ("resample", "Resample", "Sample-Rate Cycle — resampling 44,1→48→40→44,1 kHz "
+                                     "(tahap 40 kHz dilewati bila akan memotong pita sumber) "
                                      "dengan dither TPDF di tiap tahap antara untuk "
                                      "menghapus sisa kuantisasi tokenizer audio AI."),
             ("metadata", "Metadata", "Metadata Sanitization — hapus tag, encoder, "
@@ -445,13 +448,13 @@ class MainWindow(QMainWindow):
         )
         self.log_line(
             f"  artefak permukaan {result['score']:.1f} ({result['verdict']}), "
-            f"generator indikatif {result['generator_score']:.1f} "
+            f"artefak pola generatif (indikatif) {result['generator_score']:.1f} "
             f"({result['generator_verdict']})"
         )
         self.log_line(f"  {len(result['findings'])} temuan")
         self.statusBar().showMessage(
             f"Selesai: artefak permukaan {result['score']:.1f} · "
-            f"generator (indikatif) {result['generator_score']:.1f}"
+            f"pola generatif (indikatif) {result['generator_score']:.1f}"
         )
 
     def _fill_findings(self, findings: list[dict]) -> None:
@@ -530,7 +533,7 @@ class MainWindow(QMainWindow):
             self.log_line(f"  · {act['step']}: {act['detail']}")
         self.log_line(
             f"  artefak permukaan {result['before']['score']:.1f} → {after['score']:.1f} · "
-            f"generator indikatif {result['before']['generator_score']:.1f} → "
+            f"pola generatif (indikatif) {result['before']['generator_score']:.1f} → "
             f"{after['generator_score']:.1f}"
         )
         self.statusBar().showMessage(f"Bersih. Disimpan ke {result['output']}")
