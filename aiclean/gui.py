@@ -218,7 +218,7 @@ class MainWindow(QMainWindow):
 
         file_card = QFrame()
         file_card.setObjectName("card")
-        fl = QVBoxLayout(file_card)
+        fl = QHBoxLayout(file_card)
         fl.setContentsMargins(16, 12, 16, 12)
         fl.setSpacing(10)
         self.path_edit = QLineEdit()
