@@ -49,7 +49,7 @@ def test_sample_rate_cycle_runs_chain_keeps_length_level_and_stereo() -> None:
 
     before, after = analyze(x, F.SR)["metrics"], analyze(y, F.SR)["metrics"]
     assert abs(after["lufs_i"] - before["lufs_i"]) < 0.25
-    assert abs(after["stereo_correlation"] - before["stereo_correlation"]) < 0.5
+    assert abs(after["stereo_correlation"] - before["stereo_correlation"]) < 0.02
     # the 32 kHz stop limits Nyquist to 16 kHz: energy well above it disappears
     f, p0 = signal.welch(x.mean(axis=1), fs=F.SR, nperseg=8192)
     _, p1 = signal.welch(y.mean(axis=1), fs=F.SR, nperseg=8192)
