@@ -285,6 +285,9 @@ class MainWindow(QMainWindow):
                                      "menghapus sisa kuantisasi tokenizer audio AI."),
             ("metadata", "Metadata", "Metadata Sanitization — hapus tag, encoder, "
                                      "Xing dan metadata generasi."),
+            ("quality_guard", "Quality gate", "Batalkan tahap yang menurunkan "
+                                              "bandwidth atau menggeser keseimbangan "
+                                              "tonal di luar anggaran."),
         ):
             cb = QCheckBox(label)
             cb.setChecked(True)
@@ -309,7 +312,17 @@ class MainWindow(QMainWindow):
             "wav24 dan wav16 tetap tersedia untuk master lossless.")
         fmt_hint = QLabel("Metadata selalu dikosongkan.")
         fmt_hint.setObjectName("sub")
+        self.hf_combo = QComboBox()
+        for key, label in (("hybrid", "HF: hybrid (SBR + waveshape)"),
+                           ("sbr", "HF: SBR fase-terkunci"),
+                           ("waveshape", "HF: waveshaping")):
+            self.hf_combo.addItem(label, key)
+        self.hf_combo.setToolTip(
+            "Cara mengisi kembali HF pada lowpass berat. Hybrid memakai harmonik "
+            "fase-terkunci plus waveshaping; SBR saja paling netral; waveshape "
+            "adalah cara lama.")
         fl2.addWidget(self.format_combo)
+        fl2.addWidget(self.hf_combo)
         fl2.addWidget(fmt_hint)
         fl2.addStretch(1)
         lay.addWidget(fmt_group)
@@ -508,6 +521,7 @@ class MainWindow(QMainWindow):
         opts = self.feature_opts()
         active = [k for k, v in opts.items() if v]
         opts["out_format"] = key
+        opts["hf_method"] = self.hf_combo.currentData()
         self.log_line("  processor aktif: " + (", ".join(active) if active else "tidak ada"))
         self.worker = RepairWorker(str(self.src), str(self.output), opts, self)
         self.worker.done.connect(self._on_repair_done)
@@ -536,6 +550,15 @@ class MainWindow(QMainWindow):
             f"pola generatif (indikatif) {result['before']['generator_score']:.1f} → "
             f"{after['generator_score']:.1f}"
         )
+        q = result.get("quality")
+        if q:
+            self.log_line(
+                f"  kualitas vs sumber: deviasi band maks {q['band_deviation_max_db']:.2f} dB "
+                f"(anggaran {q['tonal_budget_db']:.1f}), berbobot "
+                f"{q['band_deviation_weighted_db']:.2f} dB, delta loudness "
+                f"{(q['lufs_delta'] if q['lufs_delta'] is not None else 0.0):+.2f} LU, bandwidth "
+                f"{q['bandwidth_source_hz']:.0f} → {q['bandwidth_output_hz']:.0f} Hz"
+            )
         self.statusBar().showMessage(f"Bersih. Disimpan ke {result['output']}")
         self._ask_open_folder()
 

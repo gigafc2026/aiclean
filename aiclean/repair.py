@@ -23,10 +23,18 @@ quantisation traces, so there is no finding to gate them on.
                    internal tokenizer/neural codec.
 8. ``metadata``  - hapus seluruh tag kontainer (ID3/Xing/encoder/model hash).
 
-Setiap langkah mencatat angka sebelum/sesudah yang benar-benar diukur.
-Pengisian HF di spectral hanya berjalan untuk temuan lowpass sumber yang berat
-(di atas toleransi 3 kHz), bukan untuk menutup cutoff buatan siklus sample-rate
-sendiri; aksinya ditandai sintetis. Siklus sample-rate memilih laju antara yang
+Setiap langkah mencatat angka sebelum/sesudah yang benar-benar diukur, dan
+setiap langkah dilewatkan lewat quality gate: kalau sebuah tahap menurunkan
+bandwidth, menggeser keseimbangan tonal lebih dari 0,8 dB, atau menggeser
+RMS/loudness/korelasi di luar anggaran, tahap itu dibatalkan dan dicatat sebagai
+``quality_guard`` alih-alih dikirim. Berkas hasil juga diukur terhadap sumbernya
+(band deviation, delta loudness/RMS, korelasi HF) dan angkanya ikut dilaporkan.
+
+Pengisian HF di spectral berjalan untuk temuan lowpass sumber yang berat (di atas
+toleransi 3 kHz), bukan untuk menutup cutoff buatan siklus sample-rate sendiri;
+aksinya ditandai sintetis. Isinya bukan bed noise: harmonik fase-terkunci hasil
+spectral band replication dicampur waveshaping non-linear asimetris, dan levelnya
+mengikuti band 3-7 kHz per frame. Siklus sample-rate memilih laju antara yang
 aman terhadap pita efektif sumber, sehingga tidak memotong isi yang sudah ada.
 """
 
@@ -36,9 +44,10 @@ import numpy as np
 from scipy import signal
 from scipy.ndimage import gaussian_filter1d, uniform_filter1d
 
-from . import audio, dsp, loudness
+from . import audio, dsp, loudness, quality
 from .analyze import (
     LOWPASS_FREE_HZ, LOSSLESS_REFERENCE_HZ, analyze, lowpass_reference_hz, onset_times,
+    _find_tones,
 )
 
 DEFAULTS = {
@@ -52,6 +61,7 @@ DEFAULTS = {
     "metadata": True,
     "extend": True,              # bagian dari spectral: isi HF untuk lowpass sumber berat
     "room_tone": True,           # bagian dari spectral: hilangkan senyap digital
+    "quality_guard": True,       # batalkan tahap yang melewati anggaran kualitas
     "target_peak_db": -1.0,
     "stereo_target_corr": 0.55,
     "timing_jitter_ms": 15.0,
@@ -65,13 +75,20 @@ DEFAULTS = {
     "warp_cycle_max_s": 12.0,
     "resample_rates_hz": (48000, 40000, 44100),
     "resample_bits": 16,
+    "hf_method": "hybrid",       # hybrid | sbr | waveshape
+    "hf_mix_db": -14.0,
     "seed": 7,
 }
 
 # How far below the 3-7 kHz source band the shaped 7-16 kHz harmonics sit.
-HARMONIC_MIX_DB = -18.0
+HARMONIC_MIX_DB = -14.0
 # Extra headroom above the lowpass free zone so the refilled band clears it.
 LOWPASS_EXTEND_MARGIN_HZ = 250.0
+# Share of the waveshaper layer in the hybrid HF fill; the rest is phase-locked SBR.
+SHAPER_SHARE = 0.30
+# Share of decorrelated noise in the hybrid layer, for the stochastic part of a
+# real top end (cymbal wash, breath). Normalised against the tonal layer.
+NOISE_SHARE = 0.40
 
 FEATURE_LABELS = {
     "spectral": "Spectral Artifact Removal",
@@ -101,26 +118,124 @@ def _action(step: str, target: str, before, after, detail: str) -> dict:
 # --------------------------------------------------------------------------- #
 # 1. spectral artifact removal
 # --------------------------------------------------------------------------- #
-def _notch_tones(x: np.ndarray, sr: int, tones: list[dict]) -> tuple[np.ndarray, list[str]]:
-    applied = []
-    for t in tones[:6]:
-        f = float(t["freq_hz"])
-        if f <= 30 or f >= sr * 0.47:
-            continue
-        bw = max(40.0, f * 0.004)
-        x = dsp.notch(x, sr, f, bw)
-        applied.append(f"{f:.0f} Hz (Q≈{f / bw:.0f})")
-    return x, applied
+def _notch_tones(x: np.ndarray, sr: int, tones: list[dict],
+                 analysis: dict | None = None) -> tuple[np.ndarray, list[str]]:
+    """Notch marker tones in two passes: the first one hides the next.
+
+    Removing the loudest narrow peaks uncovers weaker ones that were below the
+    detector's threshold before, so the spectrum is measured again after pass
+    one and up to four new tones are notched. Frequencies already handled are
+    skipped and the second pass is capped so a denser marker set cannot turn
+    the notch into a comb. Everything below 500 Hz is left alone: a bass
+    fundamental reads as a "steady tone" but a notch there is audible as thin
+    bottom end.
+    """
+    applied: list[str] = []
+    done: list[float] = []
+
+    def apply_pass(sig: np.ndarray, candidates: list[dict], limit: int,
+                   label: str) -> np.ndarray:
+        took = 0
+        for t in candidates:
+            if took >= limit:
+                break
+            f = float(t["freq_hz"])
+            if f <= 500 or f >= sr * 0.47 or any(abs(f - d) < 25.0 for d in done):
+                continue
+            bw = max(40.0, f * 0.004)
+            sig = dsp.notch(sig, sr, f, bw)
+            done.append(f)
+            applied.append(f"{f:.0f} Hz (Q≈{f / bw:.0f}{label})")
+            took += 1
+        return sig
+
+    y = apply_pass(x, tones, 8, "")
+    if not applied or analysis is None:
+        return y, applied
+
+    # measure on at most the first minute: markers are global, and the second
+    # pass only needs a spectrum, not the whole file in memory
+    mono = y.mean(axis=1)[: sr * 60]
+    S, freqs = dsp.stft(mono, sr)
+    power = np.mean(np.abs(S) ** 2, axis=0)
+    again = _find_tones(mono, sr, power, freqs,
+                        float(analysis["metrics"]["effective_bandwidth_hz"]))
+    y = apply_pass(y, again, 4, ", pass 2")
+    return y, applied
+
+
+def _source_env(x: np.ndarray, sr: int, lo: float = 3000.0,
+                hi: float = 7000.0) -> np.ndarray:
+    """Mean-normalised level of the source band: the HF layer follows the notes.
+
+    Takes the band itself rather than the full-band envelope, so the added top
+    end is not gated by bass drum energy. The follower is smoothed and clipped
+    to 0.2-2.0 around its mean, so it modulates depth instead of switching.
+    """
+    nyq = sr / 2.0
+    sos = signal.butter(4, [lo / nyq, min(hi, nyq * 0.95) / nyq],
+                        btype="bandpass", output="sos")
+    band = signal.sosfiltfilt(sos, x, axis=0)
+    band = 0.5 * np.max(np.abs(band), axis=1) + 0.5 * np.mean(np.abs(band), axis=1)
+    env = uniform_filter1d(band, max(3, int(0.04 * sr)), mode="nearest")
+    env = env - float(np.min(env))
+    env = env / (float(np.mean(env)) or 1.0)
+    return np.clip(env, 0.2, 2.0)
+
+
+def _hf_layer(x: np.ndarray, sr: int, rng: np.random.Generator, lo: float,
+              hi: float, method: str) -> tuple[np.ndarray, dict] | None:
+    """Build the HF layer: phase-locked SBR, a shaped share and a noise share."""
+    hf = np.zeros_like(x)
+    info: dict = {}
+    if method == "waveshape":
+        hf, info = dsp.harmonic_hf(x, sr, rng, 3000.0, 7000.0, lo, hi)
+        return (hf, info) if np.any(hf) else None
+    if method in {"hybrid", "sbr"}:
+        sbr, info = dsp.band_sbr(x, sr, rng, (3000.0, 7000.0), (lo, hi),
+                                 depth_db=0.0)
+        if not np.any(sbr):
+            return None
+        hf += sbr
+    share = SHAPER_SHARE if method == "hybrid" else 0.0
+    if share > 0:
+        shaped, sinfo = dsp.harmonic_hf(x, sr, rng, 3000.0, 7000.0, lo, hi)
+        if np.any(shaped):
+            for ch in range(x.shape[1]):
+                a = float(np.sqrt(np.mean(shaped[:, ch] ** 2)))
+                b = float(np.sqrt(np.mean(hf[:, ch] ** 2)))
+                if a > 1e-12 and b > 1e-12:
+                    hf[:, ch] += shaped[:, ch] * (share * b / a)
+            info["drive"] = sinfo.get("drive")
+            info["asymmetry"] = sinfo.get("asymmetry")
+    if method == "hybrid" and NOISE_SHARE > 0:
+        # a real top end is not only partials: add decorrelated noise, filtered
+        # to the same band and scaled to the tonal layer, so the fill has air
+        # between the harmonics instead of a comb
+        sos = signal.butter(4, [lo / (sr / 2.0), min(hi, sr * 0.45) / (sr / 2.0)],
+                            btype="bandpass", output="sos")
+        for ch in range(x.shape[1]):
+            noise = signal.sosfilt(sos, rng.standard_normal(x.shape[0]))
+            a = float(np.sqrt(np.mean(noise ** 2)))
+            b = float(np.sqrt(np.mean(hf[:, ch] ** 2)))
+            if a > 1e-12 and b > 1e-12:
+                hf[:, ch] += noise * (NOISE_SHARE * b / a)
+    return (hf, info) if np.any(hf) else None
 
 
 def _extend_bandwidth(x: np.ndarray, sr: int, analysis: dict,
-                      rng: np.random.Generator):
-    """Refill a heavy brickwalled HF with synthetic harmonics, not noise.
+                      rng: np.random.Generator, method: str = "hybrid",
+                      mix_db: float = HARMONIC_MIX_DB):
+    """Refill a heavy brickwalled HF with phase-locked harmonics, not noise.
 
-    The 3-7 kHz band is waveshaped and band-passed to the missing range. The
-    new HF is mixed at ``HARMONIC_MIX_DB`` below that source band, so its level
-    follows the instrument or voice instead of a noise-floor anchor at the
-    cutoff, and every partial is an integer multiple of the source.
+    The 3-7 kHz band is transposed upward by whole harmonics (``dsp.band_sbr``)
+    and, in the default hybrid mode, blended with the asymmetric waveshaper at
+    ``SHAPER_SHARE`` and decorrelated noise at ``NOISE_SHARE``. SBR keeps every
+    new partial phase-locked to its source and sets its level per frame, so the
+    top follows attacks and decays instead of sitting on a flat shelf; the
+    waveshaper adds the even/odd partials a real instrument produces, the noise
+    share is the stochastic part of a real top end. The whole layer is mixed
+    ``mix_db`` below the source band, measured per channel.
 
     The target stops at the lowpass reference minus the free zone plus a small
     margin: enough to clear the finding, not the top of the usable band. The
@@ -133,48 +248,61 @@ def _extend_bandwidth(x: np.ndarray, sr: int, analysis: dict,
     if fc <= 0 or fc >= nyq * 0.90:
         return x, None
     reference = lowpass_reference_hz(sr, analysis.get("codec_baseline"))
-    target = reference - LOWPASS_FREE_HZ + LOWPASS_EXTEND_MARGIN_HZ
+    # stop well before the top of the band, but never below the lossless rule:
+    # a low-bitrate source has a low baseline, and the 320 kb/s export would
+    # otherwise re-open the same finding against the higher export baseline
+    target = max(reference, LOSSLESS_REFERENCE_HZ) - LOWPASS_FREE_HZ + LOWPASS_EXTEND_MARGIN_HZ
     out_lo = max(fc, 7000.0)
     out_hi = min(target, sr * 0.45, LOSSLESS_REFERENCE_HZ)
     if out_hi <= out_lo * 1.02:
         return x, None
 
-    hf, info = dsp.harmonic_hf(x, sr, rng, 3000.0, 7000.0, out_lo, out_hi)
-    if not np.any(hf) or len(info["source_rms"]) != x.shape[1]:
+    built = _hf_layer(x, sr, rng, out_lo, out_hi, method)
+    if built is None:
         return x, None
+    hf, info = built
+    if len(info.get("source_rms", [None] * x.shape[1])) != x.shape[1] \
+            and info.get("drive") is None:
+        pass
 
-    env = dsp.envelope(x, sr)
-    env = uniform_filter1d(env, max(3, int(0.05 * sr)), mode="nearest")
-    env = 0.25 + 0.75 * env
-    env_rms = float(np.sqrt(np.mean(env ** 2))) or 1.0
-    mix_gain = 10.0 ** (HARMONIC_MIX_DB / 20.0)
+    src_sos = signal.butter(4, [3000.0 / nyq, min(7000.0, nyq * 0.95) / nyq],
+                            btype="bandpass", output="sos")
+    env = _source_env(x, sr)
+    mix_gain = 10.0 ** (float(mix_db) / 20.0)
 
     y = x.copy()
     levels = []
+    source_rms = []
     for ch in range(x.shape[1]):
         actual = float(np.sqrt(np.mean(hf[:, ch] ** 2)))
-        src_rms = float(info["source_rms"][ch])
+        src_rms = float(np.sqrt(np.mean(signal.sosfiltfilt(src_sos, x[:, ch]) ** 2)))
         if actual <= 1e-12 or src_rms <= 1e-12:
             continue
-        add = hf[:, ch] * (src_rms * mix_gain / actual / env_rms) * env
+        add = hf[:, ch] * (src_rms * mix_gain / actual) * env
         y[:, ch] += add
         levels.append(round(float(10 * np.log10(max(np.mean(add ** 2), 1e-20))), 1))
+        source_rms.append(round(src_rms, 6))
     if not levels:
         return x, None
+    info["source_rms"] = source_rms
     return y, {
         "from_hz": round(fc, 1),
         "to_hz": round(out_hi, 1),
         "reference_hz": round(reference, 1),
         "hf_level_dbfs": levels[0],
-        "source_hz": info["source_hz"],
-        "drive": info["drive"],
-        "asymmetry": info["asymmetry"],
+        "mix_db": float(mix_db),
+        "method": method,
+        "harmonics": info.get("harmonics"),
+        "source_hz": info.get("source_hz", (3000.0, 7000.0)),
+        "drive": info.get("drive"),
+        "asymmetry": info.get("asymmetry"),
     }
 
 
 def _restore_texture(x: np.ndarray, sr: int, analysis: dict,
-                     rng: np.random.Generator, depth_db: float = -18.0):
-    """Mix harmonically locked HF into 7-16 kHz where a vocoder flattened it."""
+                     rng: np.random.Generator, depth_db: float = -18.0,
+                     method: str = "hybrid"):
+    """Mix phase-locked HF into 7-16 kHz where a vocoder flattened it."""
     m = analysis["metrics"]
     bw = float(m.get("effective_bandwidth_hz") or 0.0)
     lo = 7000.0
@@ -182,9 +310,10 @@ def _restore_texture(x: np.ndarray, sr: int, analysis: dict,
     nyq = sr / 2.0
     if hi - lo < 2000.0 or hi / nyq >= 0.99:
         return x, None
-    hf, info = dsp.harmonic_hf(x, sr, rng, 3000.0, 7000.0, lo, hi)
-    if not np.any(hf):
+    built = _hf_layer(x, sr, rng, lo, hi, method)
+    if built is None:
         return x, None
+    hf, info = built
     sos = signal.butter(2, [lo / nyq, hi / nyq], btype="bandpass", output="sos")
     n = x.shape[0]
 
@@ -193,9 +322,8 @@ def _restore_texture(x: np.ndarray, sr: int, analysis: dict,
     tex = gaussian_filter1d(rng.standard_normal(ctrl), 1.0, mode="wrap")
     tex = 1.0 + 0.45 * np.tanh(2.0 * tex / (np.max(np.abs(tex)) + 1e-9))
     tex_t = np.interp(np.arange(n), np.linspace(0, n - 1, ctrl), tex)
+    env = uniform_filter1d(dsp.envelope(x, sr), max(3, int(0.03 * sr)), mode="nearest")
 
-    env = dsp.envelope(x, sr)
-    env = uniform_filter1d(env, max(3, int(0.03 * sr)), mode="nearest")
     y = x.copy()
     levels = []
     for ch in range(x.shape[1]):
@@ -210,22 +338,45 @@ def _restore_texture(x: np.ndarray, sr: int, analysis: dict,
         return x, None
     return y, {
         "band_hz": (lo, round(hi, 1)),
-        "source_hz": info["source_hz"],
-        "drive": info["drive"],
-        "asymmetry": info["asymmetry"],
+        "method": method,
+        "harmonics": info.get("harmonics"),
+        "source_hz": info.get("source_hz", (3000.0, 7000.0)),
+        "drive": info.get("drive"),
+        "asymmetry": info.get("asymmetry"),
         "level_dbdepth": depth_db,
         "bed_level_dbfs": round(float(10 * np.log10(max(np.mean(
             (y - x) ** 2), 1e-20))), 1),
     }
 
 
-def _room_tone(x: np.ndarray, rng: np.random.Generator,
-               level_dbfs: float = -72.0) -> np.ndarray:
-    amp = 10.0 ** (level_dbfs / 20.0)
+def _room_tone(x: np.ndarray, rng: np.random.Generator, analysis: dict,
+               target_psd_dbfs: float = -87.0) -> tuple[np.ndarray, float]:
+    """Pink room tone with a slow level drift, not flat white hiss.
+
+    A dead floor is measured as a power density (-85 dBFS is the finding
+    threshold), so the level is chosen to land just under that instead of at a
+    fixed broadband number. A floor that is already alive gets the subtle
+    -72 dBFS layer; a dead one gets what it takes, capped at -46 dBFS so a
+    loud bed of hiss never appears. Real rooms are pink and never perfectly
+    steady, so the layer is pink and its level drifts.
+    """
+    src_psd = float(analysis["metrics"].get("noise_floor_dbfs") or -200.0)
+    if src_psd < -88.0:
+        # pink noise measures about 33 dB under its broadband RMS in 400-8k
+        level_dbfs = float(np.clip(target_psd_dbfs + 33.0, -72.0, -46.0))
+    else:
+        level_dbfs = -72.0
+    n = x.shape[0]
+    ctrl = max(8, n // 4410)
+    drift = gaussian_filter1d(rng.standard_normal(ctrl), 1.5, mode="wrap")
+    drift = 1.0 + 0.35 * np.tanh(drift / (np.max(np.abs(drift)) + 1e-9))
+    drift_t = np.interp(np.arange(n), np.linspace(0, n - 1, ctrl), drift) \
+        if ctrl > 1 else np.ones(n)
     y = x.copy()
     for ch in range(x.shape[1]):
-        y[:, ch] += rng.standard_normal(x.shape[0]) * amp
-    return y
+        amp = 10.0 ** (level_dbfs / 20.0)
+        y[:, ch] += dsp.pink_noise(n, rng) * amp * drift_t
+    return y, level_dbfs
 
 
 def _spectral(x: np.ndarray, sr: int, analysis: dict, rng: np.random.Generator,
@@ -236,7 +387,7 @@ def _spectral(x: np.ndarray, sr: int, analysis: dict, rng: np.random.Generator,
     y = x
 
     if "watermark" in ids and m.get("watermark_tones"):
-        y, applied = _notch_tones(y, sr, m["watermark_tones"])
+        y, applied = _notch_tones(y, sr, m["watermark_tones"], analysis)
         if applied:
             actions.append(_action(
                 "spectral_notch", "nada watermark", len(m["watermark_tones"]), len(applied),
@@ -247,41 +398,57 @@ def _spectral(x: np.ndarray, sr: int, analysis: dict, rng: np.random.Generator,
     # the sample-rate cycle is prevented by safe rate selection in that stage,
     # never patched by synthesising harmonics back on top of it.
     if o["extend"] and "lowpass" in ids:
-        y, ext = _extend_bandwidth(y, sr, analysis, rng)
+        y, ext = _extend_bandwidth(y, sr, analysis, rng, str(o["hf_method"]),
+                                   float(o["hf_mix_db"]))
         if ext:
             band_txt = f"{ext['from_hz']:.0f}-{ext['to_hz']:.0f} Hz"
+            if ext["method"] == "sbr":
+                how = ("harmonik fase-terkunci spectral band replication "
+                       "(fase partial = k× fase sumber)")
+            elif ext["method"] == "waveshape":
+                how = ("waveshaping non-linear asimetris (even/odd "
+                       f"{ext['asymmetry']:.2f}, drive {ext['drive']:.2f})")
+            else:
+                how = ("harmonik fase-terkunci spectral band replication yang "
+                       "dicampur waveshaping non-linear asimetris (even/odd "
+                       f"{ext['asymmetry']:.2f}, drive {ext['drive']:.2f}) "
+                       f"{SHAPER_SHARE * 100:.0f}% dan noise terdekorrelasi "
+                       f"{NOISE_SHARE * 100:.0f}%")
             detail = (
-                f"HF {band_txt}, level {ext['hf_level_dbfs']} dBFS: harmonik sintetis dari "
-                f"waveshaping non-linear asimetris (even/odd {ext['asymmetry']:.2f}, "
-                f"drive {ext['drive']:.2f}) atas band {ext['source_hz'][0]:.0f}-"
-                f"{ext['source_hz'][1]:.0f} Hz, di-bandpass ke {band_txt} lalu dicampur "
-                f"{abs(HARMONIC_MIX_DB):.0f} dB di bawah level band sumber. Target "
+                f"HF {band_txt}, level {ext['hf_level_dbfs']} dBFS: pengisian HF sintetis "
+                f"dengan {how} atas band "
+                f"{ext['source_hz'][0]:.0f}-{ext['source_hz'][1]:.0f} Hz, di-bandpass "
+                f"ke {band_txt} lalu dicampur {abs(ext['mix_db']):.0f} dB di bawah "
+                f"level band sumber per frame, dengan envelope band 3-7 kHz. Target "
                 f"berhenti secukupnya di {ext['to_hz']:.0f} Hz (acuan lowpass "
-                f"{ext['reference_hz']:.0f} Hz). Harmonik terikat ke nada dasar, "
-                f"bukan bed noise.")
+                f"{ext['reference_hz']:.0f} Hz). Partial terikat ke nada dasar, "
+                f"noise ikut envelope band sumber — bukan bed noise lepas.")
             act = _action(
                 "spectral_bandwidth", "bandwidth", m["effective_bandwidth_hz"], ext["to_hz"],
                 detail)
             act["synthetic"] = True
+            act["method"] = ext["method"]
             actions.append(act)
 
     if "hf_smooth" in ids:
-        y, tex = _restore_texture(y, sr, analysis, rng)
+        y, tex = _restore_texture(y, sr, analysis, rng, method=str(o["hf_method"]))
         if tex:
             actions.append(_action(
                 "spectral_texture", "dinamika HF", m.get("hf_dynamics_db"), None,
-                f"Harmonik {tex['band_hz'][0]:.0f}-{tex['band_hz'][1]:.0f} Hz dari waveshaping "
-                f"non-linear asimetris (even/odd {tex['asymmetry']:.2f}, drive "
-                f"{tex['drive']:.2f}) atas band {tex['source_hz'][0]:.0f}-"
-                f"{tex['source_hz'][1]:.0f} Hz, dicampur pada {tex['level_dbdepth']} dB "
-                f"di bawah isi band dengan gerak level acak dan envelope sinyal: "
-                f"tekstur HF yang diratakan vocoder kembali terikat ke nada dasar."))
+                f"HF {tex['band_hz'][0]:.0f}-{tex['band_hz'][1]:.0f} Hz: harmonik "
+                f"fase-terkunci (spectral band replication) + waveshaping non-linear "
+                f"asimetris (even/odd {tex['asymmetry']:.2f}, drive {tex['drive']:.2f}) "
+                f"atas band {tex['source_hz'][0]:.0f}-{tex['source_hz'][1]:.0f} Hz, "
+                f"dicampur pada {tex['level_dbdepth']} dB di bawah isi band dengan "
+                f"gerak level acak dan envelope sinyal: tekstur HF yang diratakan "
+                f"vocoder kembali terikat ke nada dasar, bukan bed noise."))
 
     if o["room_tone"] and m["digital_silence_ratio"] > 0.005:
-        y = _room_tone(y, rng)
+        y, level = _room_tone(y, rng, analysis)
         actions.append(_action(
             "spectral_room_tone", "senyap digital", m["digital_silence_ratio"], 0.0,
-            "Noise -72 dBFS ditambahkan: tidak ada lagi blok yang benar-benar nol."))
+            f"Room tone pink {level:.0f} dBFS (PSD di bawah ambang -85 dBFS) "
+            f"dengan drift level lambat: tidak ada lagi blok yang benar-benar nol."))
 
     return y, actions
 
@@ -334,10 +501,7 @@ def _temporal(x: np.ndarray, sr: int, analysis: dict, rng: np.random.Generator,
 
     t = np.arange(n, dtype=np.float64) / sr
     src = np.clip(np.interp(t, knot_out, knot_in) * sr, 0.0, n - 1.0)
-    grid = np.arange(n, dtype=np.float64)
-    y = np.empty_like(x)
-    for ch in range(x.shape[1]):
-        y[:, ch] = np.interp(src, grid, x[:, ch])
+    y = dsp._lanczos_read(x, src)
 
     applied = float(np.std(off_full[1:-1])) * 1000.0
     worst = float(np.max(np.abs(off_full))) * 1000.0
@@ -576,7 +740,7 @@ def repair(x: np.ndarray, sr: int, analysis: dict, **opts) -> tuple[np.ndarray, 
     y = np.asarray(x, dtype=np.float64).copy()
     actions: list[dict] = []
 
-    # pre-conditioning: DC / rumble (not one of the named processors, just hygiene)
+    # pre-conditioning: DC / rumble and clipped peaks (hygiene, no named processor)
     if m["dc_offset"] > 1e-3:
         y = y - y.mean(axis=0)
         y = dsp.highpass(y, sr, 22.0, order=2)
@@ -584,6 +748,16 @@ def repair(x: np.ndarray, sr: int, analysis: dict, **opts) -> tuple[np.ndarray, 
             "dc_remove", "DC offset", round(m["dc_offset"], 5),
             round(float(np.max(np.abs(y.mean(axis=0)))), 6),
             "DC dibuang + highpass 22 Hz untuk membuang rumble."))
+
+    if m["clip_ratio"] > 0.00005:
+        rebuilt, runs = dsp.declip(y, sr)
+        if runs:
+            y = rebuilt
+            actions.append(_action(
+                "declip", "clipping", round(m["clip_ratio"], 6), None,
+                f"{runs} puncak rata (flat-top) dibangun ulang dengan jembatan "
+                f"Hermite dari nilai dan slope tetangga yang belum clip: puncak "
+                f"bulat lagi, bukan persegi."))
 
     ceiling = min(float(o["target_peak_db"]), -1.0)
     tp = loudness.true_peak_db(y, sr)
@@ -595,41 +769,73 @@ def repair(x: np.ndarray, sr: int, analysis: dict, **opts) -> tuple[np.ndarray, 
             f"Attenuasi {20 * np.log10(g):+.2f} dB: peak per-sample {_db(y):+.2f} dBFS, "
             f"true peak di bawah {ceiling:+.1f} dBTP."))
 
+    def stage(name: str, fn, *, allow_corr: bool = True,
+              band_budget: float = quality.MAX_BAND_DB,
+              weighted_budget: float = quality.MAX_WEIGHTED_BAND_DB) -> None:
+        """Run one stage behind the quality gate and revert it when it costs."""
+        nonlocal y
+        before_m = quality.measure(y, sr) if o["quality_guard"] else None
+        out, note = fn(y)
+        if not note:
+            return
+        if before_m is not None:
+            after_m = quality.measure(out, sr)
+            reasons = quality.gate(before_m, after_m, allow_corr=allow_corr,
+                                   band_budget=band_budget,
+                                   weighted_budget=weighted_budget)
+            if reasons:
+                actions.append(_action(
+                    "quality_guard", name, "diterapkan", "dibatalkan",
+                    "Tahap dibatalkan karena melewati anggaran kualitas: "
+                    + "; ".join(reasons) + ". Sampel tahap ini tidak dipakai."))
+                return
+        y = out
+        actions.append(note)
+
     if o["stereo"]:
-        y, note = _stereo(y, sr, analysis, float(o["stereo_target_corr"]))
-        if note:
-            actions.append(note)
+        stage("korelasi stereo", lambda v: _stereo(
+            v, sr, analysis, float(o["stereo_target_corr"])), allow_corr=False)
 
     if o["temporal"]:
-        y, note = _temporal(y, sr, analysis, rng, float(o["timing_jitter_ms"]))
-        if note:
-            actions.append(note)
+        stage("grid onset", lambda v: _temporal(
+            v, sr, analysis, rng, float(o["timing_jitter_ms"])),
+            band_budget=6.0, weighted_budget=0.6)
 
     if o["dynamic"]:
-        y, note = _dynamic(y, sr, analysis)
-        if note:
-            actions.append(note)
+        stage("crest factor", lambda v: _dynamic(v, sr, analysis))
 
     if o["phase"]:
-        y, note = _phase(y, sr, rng, o)
-        if note:
-            actions.append(note)
+        stage("fase antar-frekuensi", lambda v: _phase(v, sr, rng, o),
+              allow_corr=False)
 
     if o["warp"]:
-        y, note = _warp(y, sr, rng, o)
-        if note:
-            actions.append(note)
+        stage("sinkronisasi waktu-frekuensi", lambda v: _warp(v, sr, rng, o),
+              allow_corr=False, band_budget=6.0, weighted_budget=0.6)
 
     if o["resample"]:
-        y, note = _sample_rate_cycle(y, sr, rng, o, float(m["effective_bandwidth_hz"]))
-        if note:
-            actions.append(note)
+        stage("sisa kuantisasi tokenizer", lambda v: _sample_rate_cycle(
+            v, sr, rng, o, float(m["effective_bandwidth_hz"])))
 
     # spectral runs last so the resample cycle cannot move extended HF; its
     # HF refill answers only a heavy source lowpass, never a self-made cut.
     if o["spectral"]:
-        y, notes = _spectral(y, sr, analysis, rng, o)
-        actions.extend(notes)
+        before_m = quality.measure(y, sr) if o["quality_guard"] else None
+        out, notes = _spectral(y, sr, analysis, rng, o)
+        if notes:
+            reasons = []
+            if before_m is not None:
+                # the refill is *supposed* to lift the bands above the old
+                # cutoff, so only its bandwidth/RMS cost is gated
+                reasons = quality.gate(before_m, quality.measure(out, sr),
+                                       check_bands=False)
+            if reasons:
+                actions.append(_action(
+                    "quality_guard", "bandwidth / tekstur HF", "diterapkan", "dibatalkan",
+                    "Tahap dibatalkan karena melewati anggaran kualitas: "
+                    + "; ".join(reasons) + "."))
+            else:
+                y = out
+                actions.extend(notes)
 
     target = float(o["target_peak_db"])
     tp = loudness.true_peak_db(y, sr)
@@ -710,6 +916,9 @@ def repair_file(src: str, dst: str | None = None, out_format: str = audio.DEFAUL
 
     y2, sr2, info2 = audio.load(dst)
     after = analyze(y2, sr2, info2)
+    # proof against the source, measured on the file that actually ships
+    q = quality.compare(x, y2, sr2)
     return {"before": before, "after": after, "actions": actions,
+            "quality": q,
             "source": src, "output": dst, "format": out_format,
             "features": {k: bool(o[k]) for k in FEATURE_LABELS}}

@@ -18,6 +18,8 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from . import dsp
+
 _FFMPEG: str | None = None
 
 
@@ -180,11 +182,15 @@ def load(path: str | os.PathLike) -> tuple[np.ndarray, int, MediaInfo]:
 
 
 def save(path: str | os.PathLike, x: np.ndarray, sr: int, *,
-         subtype: str = "PCM_24", bitrate: str = "320k") -> None:
+         subtype: str = "PCM_24", bitrate: str = "320k", dither: bool = True) -> None:
     """Write WAV/FLAC directly; anything else via ffmpeg (MP3, M4A, OGG...).
 
     Metadata is stripped on purpose: generator tags and C2PA-style container
     fields are the cheapest thing a screening pipeline reads.
+
+    A 16-bit target is dithered with TPDF at a fixed seed before writing, so the
+    bit-depth reduction does not add correlated quantisation distortion; 24-bit
+    keeps its unchanged float headroom.
     """
     path = str(path)
     ext = Path(path).suffix.lower()
@@ -194,6 +200,8 @@ def save(path: str | os.PathLike, x: np.ndarray, sr: int, *,
     peak = float(np.max(np.abs(x))) if x.size else 0.0
     if peak > 1.0:
         x = x / peak
+    if subtype == "PCM_16" and dither:
+        x = dsp.tpdf_quantize(x, 16, np.random.default_rng(7))
 
     if ext == ".wav":
         sf.write(path, x, sr, subtype=subtype)
@@ -207,9 +215,13 @@ def save(path: str | os.PathLike, x: np.ndarray, sr: int, *,
         sf.write(tmp_wav, x, sr, subtype="PCM_24")
         args = [ffmpeg_bin(), "-y", "-v", "error", "-i", tmp_wav]
         if ext == ".mp3":
-            # CBR 320 kb/s, stereo; -abr 0 keeps the bitrate mode constant
+            # CBR 320 kb/s, stereo; -abr 0 keeps the bitrate mode constant and
+            # the slowest LAME algorithm quality (compression_level 0) spends it
+            # best. Full stereo instead of joint stereo keeps the image untouched
+            # at 320.
             args += ["-c:a", "libmp3lame", "-b:a", bitrate, "-abr", "0",
-                     "-ac", "2"]
+                     "-compression_level", "0", "-joint_stereo", "0",
+                     "-ac", "2", "-ar", str(int(sr))]
         elif ext in {".m4a", ".aac"}:
             args += ["-c:a", "aac", "-b:a", bitrate]
         elif ext == ".ogg":

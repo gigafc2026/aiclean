@@ -17,17 +17,17 @@
       "normalize"
     ],
     "metrics": {
-      "effective_bandwidth_hz": 17721.8,
-      "hf_void_db": 64.9,
+      "effective_bandwidth_hz": 18400.1,
+      "hf_void_db": 64.8,
       "digital_silence_ratio": 0.0,
       "onset_cv": 0.0,
       "grid_lock": 0.0,
       "stereo_correlation": 0.7846,
-      "crest_db": 9.69,
-      "true_peak_dbtp": -4.11,
+      "crest_db": 9.67,
+      "true_peak_dbtp": -4.12,
       "lufs_i": -11.65
     },
-    "score": 14.7,
+    "score": 14.6,
     "generator_score": 0.0
   },
   "digital_silence": {
@@ -39,16 +39,16 @@
     "metrics": {
       "effective_bandwidth_hz": 22050.0,
       "hf_void_db": 0.0,
-      "digital_silence_ratio": 0.00959,
+      "digital_silence_ratio": 0.00019,
       "onset_cv": 0.0,
       "grid_lock": 0.0,
-      "stereo_correlation": 0.7844,
+      "stereo_correlation": 0.7843,
       "crest_db": 9.9,
-      "true_peak_dbtp": -4.08,
+      "true_peak_dbtp": -4.07,
       "lufs_i": -11.58
     },
-    "score": 56.0,
-    "generator_score": 56.0
+    "score": 25.8,
+    "generator_score": 25.8
   },
   "machine_grid": {
     "steps": [
@@ -58,16 +58,16 @@
     "metrics": {
       "effective_bandwidth_hz": 22050.0,
       "hf_void_db": 0.0,
-      "digital_silence_ratio": 0.00101,
+      "digital_silence_ratio": 0.00062,
       "onset_cv": 0.024,
       "grid_lock": 0.478,
-      "stereo_correlation": 0.9989,
-      "crest_db": 19.86,
-      "true_peak_dbtp": -2.94,
-      "lufs_i": -20.04
+      "stereo_correlation": 0.9985,
+      "crest_db": 19.87,
+      "true_peak_dbtp": -2.9,
+      "lufs_i": -20.02
     },
-    "score": 78.4,
-    "generator_score": 78.4
+    "score": 76.6,
+    "generator_score": 76.6
   },
   "stereo_duplicate": {
     "steps": [

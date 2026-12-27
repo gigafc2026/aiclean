@@ -174,6 +174,30 @@ def comparison_report(r: dict[str, Any]) -> str:
                f"   ({a['generator_score']-b['generator_score']:+.1f})")
     out.append("  (indikatif; kedua skor = artefak permukaan, bukan penilaian asal-usul)")
     out.append("")
+    q = r.get("quality")
+    if q:
+        def _q(key: str, unit: str = "") -> str:
+            v = q.get(key)
+            return "n/a" if v is None else f"{v:+.2f} {unit}".strip()
+
+        out.append("  KUALITAS TERHADAP SUMBER (keluaran terkirim)")
+        out.append(f"    {'Deviasi band maks':<26}: {q['band_deviation_max_db']:.2f} dB "
+                   f"(anggaran {q['tonal_budget_db']:.1f} dB)")
+        out.append(f"    {'Deviasi band berbobot':<26}: {q['band_deviation_weighted_db']:.2f} dB")
+        out.append(f"    {'Delta RMS':<26}: {_q('rms_delta_db', 'dB')}")
+        out.append(f"    {'Delta loudness':<26}: {_q('lufs_delta', 'LU')}")
+        out.append(f"    {'Delta korelasi stereo':<26}: {_q('stereo_corr_delta')}")
+        out.append(f"    {'Bandwidth sumber → hasil':<26}: "
+                   f"{q['bandwidth_source_hz']:.0f} → {q['bandwidth_output_hz']:.0f} Hz")
+        out.append(f"    {'Korelasi envelope 7-16 kHz':<26}: "
+                   f"{_q('hf_envelope_correlation')}")
+        if q["band_deviation_max_db"] <= q["tonal_budget_db"]:
+            out.append("    Keseimbangan tonal tetap di dalam anggaran; tidak ada pita "
+                       "yang ditinggalkan.")
+        else:
+            out.append("    Di luar anggaran tonal: band di atas bergeser. Periksa "
+                       "langkah yang bertanda quality_guard.")
+    out.append("")
     if r["actions"]:
         out.append("  LANGKAH PERBAIKAN")
         for i, act in enumerate(r["actions"], 1):

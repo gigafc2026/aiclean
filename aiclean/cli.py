@@ -58,6 +58,13 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--peak", type=float, default=-1.0, metavar="DBTP",
                    help="target true peak akhir, diukur 4x oversampling "
                         "(default -1.0)")
+    r.add_argument("--hf-method", choices=["hybrid", "sbr", "waveshape"],
+                   default="hybrid",
+                   help="cara mengisi HF: hybrid (default; SBR fase-terkunci + "
+                        "waveshaping), sbr, atau waveshape")
+    r.add_argument("--no-guard", action="store_true",
+                   help="matikan quality gate (tahap yang menurunkan kualitas "
+                        "tidak lagi dibatalkan)")
     r.add_argument(
         "--format", choices=list(FORMATS), default=DEFAULT_FORMAT, metavar="PROFIL",
         help="format keluaran: mp3 (default; CBR 320 kb/s, 44,1 kHz, stereo), "
@@ -92,7 +99,8 @@ def main(argv: list[str] | None = None) -> int:
         fmt = FORMATS[args.format]
         dst = output_path(src, args.output, fmt["ext"])
         Path(dst).parent.mkdir(parents=True, exist_ok=True)
-        opts: dict = {"target_peak_db": args.peak}
+        opts: dict = {"target_peak_db": args.peak, "hf_method": args.hf_method,
+                      "quality_guard": not args.no_guard}
         for name in args.skip:
             opts[{"room-tone": "room_tone"}.get(name, name)] = False
         result = repair_file(str(src), dst, out_format=args.format, **opts)

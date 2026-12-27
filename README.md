@@ -14,9 +14,9 @@ Dua hal yang dilakukan engine:
   artefak permukaan, termasuk kerusakan codec) dan `artefak pola generatif
   (indikatif)` (subset temuan permukaan yang sering muncul pada keluaran model
   generatif — petunjuk saja, bukan klasifikasi atau bukti asal-usul berkas).
-- **Perbaikan** — menjalankan delapan processor, mengekspor ke format distribusi,
-  lalu mengukur ulang berkas hasilnya dan menampilkan perbandingan
-  sebelum/sesudah.
+- **Perbaikan** — menjalankan delapan processor di belakang quality gate,
+  mengekspor ke format distribusi, lalu mengukur ulang berkas hasilnya dan
+  melaporkan perbandingan sebelum/sesudah serta biaya kualitas terhadap sumber.
 
 ## Instalasi
 
@@ -82,15 +82,18 @@ python -m aiclean repair lagu.mp3 --format wav24 --peak -2.0 --json laporan.json
 | `--format PROFIL` | `mp3` (default; CBR 320 kb/s, 44,1 kHz, stereo), `wav24`, atau `wav16` — lihat tabel di bawah. |
 | `--skip FITUR` | Matikan satu processor; boleh diulang. Pilihan: `spectral`, `temporal`, `dynamic`, `stereo`, `phase`, `warp`, `resample`, `metadata`, `extend`, `room-tone`. |
 | `--peak DBTP` | Target true peak akhir (diukur dengan oversampling 4×, bukan peak per-sample), default `-1.0`. |
-| `--json PATH` | Tulis hasil lengkap (sebelum, sesudah, daftar langkah) sebagai JSON. |
+| `--hf-method MODE` | Cara mengisi kembali HF pada lowpass berat: `hybrid` (default; SBR fase-terkunci + 30% waveshaping + 40% noise), `sbr`, atau `waveshape` (cara lama). |
+| `--no-guard` | Matikan quality gate; tahap yang menurunkan bandwidth/keseimbangan tonal tidak lagi dibatalkan. |
+| `--json PATH` | Tulis hasil lengkap (sebelum, sesudah, daftar langkah, blok `quality`) sebagai JSON. |
 
 `--skip extend` hanya mematikan pengisian kembali HF di dalam processor
 spectral, `--skip room-tone` hanya mematikan penambahan room tone; keduanya
 tidak mematikan notch atau pemulihan tekstur.
 
 Perintah ini mencetak analisis berkas sumber, tabel perbandingan sebelum/
-sesudah, daftar langkah perbaikan yang benar-benar diterapkan, dan baris
-`Keluaran: … [label format]`.
+sesudah, blok **KUALITAS TERHADAP SUMBER** (deviasi band, delta level, bandwidth,
+korelasi envelope HF), daftar langkah perbaikan yang benar-benar diterapkan, dan
+baris `Keluaran: … [label format]`.
 
 Contoh keluaran nama default:
 
@@ -145,6 +148,20 @@ python -m pip install pytest
 python -m pytest
 ```
 
+Selain suite regresi, ada benchmark kualitas end-to-end pada trek sintetis
+20 detik dengan artefak khas render AI (brickwall 12 kHz, grid klik sempurna,
+stereo nyaris duplikat, nada watermark, blok senyap digital, clipping, dan noise
+floor mati). Trek bersih fullband disimpan sebagai ground truth, versi rusak
+di-encode MP3 192 kb/s, lalu kedua metode pengisian HF dijalankan lewat rantai
+penuh dan hasilnya diukur terhadap ground truth:
+
+```bash
+python tests/benchmark_quality.py
+```
+
+Angkanya dicetak dan ditulis ke `out/benchmark.json`; makin rendah deviasi band
+makin baik, dan bandwidth hasil harus mendekati 20 kHz.
+
 Nilai yang diharapkan tersimpan di `tests/golden/processors.json`. Kalau
 perubahan processor memang disengaja, perbarui dengan
 `python tests/make_golden.py` dan sertakan diff JSON-nya di commit.
@@ -161,19 +178,35 @@ checkbox **Fase** / **Warp** / **Resample** di GUI.
 
 | Fitur | Yang diperbaiki |
 | --- | --- |
-| **Spectral Artifact Removal** | Notch zero-phase pada nada watermark yang tetap muncul di frame sepi; pengisian HF sintetis hanya untuk temuan `lowpass` sumber yang berat (defisit lebih dari 3 kHz di bawah acuan): harmonik hasil waveshaping non-linear asimetris (saturasi bahkan/ganjil) atas band 3–7 kHz di-bandpass ke pita HF yang hilang, dicampur 18 dB di bawah level band sumber, dan berhenti secukupnya di target yang diperlukan untuk keluar dari temuan — bukan di langit-langit 19,8 kHz. Langkah ini ditandai `synthetic` di laporan dan tidak pernah dipakai untuk menambal cutoff buatan siklus sample-rate; tekstur 7–16 kHz yang diratakan vocoder dipulihkan dengan harmonik yang sama, dan room tone `-72 dBFS` ditambahkan bila ada senyap digital. |
-| **Temporal Pattern Normalization** | Menggeser tiap transien secara acak (σ ±beberapa ms, total dibatasi) pada berkas yang grid onset-nya terlalu presisi, sehingga jarak antar-hit tidak lagi jatuh di satu kisi. Tempo per interval dibatasi 4% agar tidak terdengar sebagai ubahan pitch. Berkas yang sudah ireguler dibiarkan. |
+| **Spectral Artifact Removal** | Notch zero-phase dua tahap pada nada watermark di atas 500 Hz (frekuensi bass dibiarkan agar bottom end tidak menipis): setelah tahap pertama, spektrum diukur ulang dan maksimal empat puncak yang tadinya tertutup ikut dibuang. Pengisian HF sintetis hanya untuk temuan `lowpass` sumber yang berat (defisit lebih dari 3 kHz di bawah acuan): harmonik fase-terkunci hasil spectral band replication (SBR — tiap partial dinaikkan ke kelipatan bulat dan fasenya dikalikan, jadi tetap terikat ke nada dasar) dicampur 30% waveshaping non-linear asimetris untuk partial even/odd dan 40% noise terdekorrelasi untuk bagian stokastik top end, level per frame mengikuti band 3–7 kHz dan dicampur 14 dB di bawahnya, dan berhenti secukupnya di target yang diperlukan untuk keluar dari temuan — bukan di langit-langit 19,8 kHz. Langkah ini ditandai `synthetic` di laporan dan tidak pernah dipakai untuk menambal cutoff buatan siklus sample-rate; tekstur 7–16 kHz yang diratakan vocoder dipulihkan dengan lapisan yang sama, dan room tone pink ditambahkan bila ada senyap digital — levelnya dipilih agar noise floor keluar dari ambang -85 dBFS (maksimum -46 dBFS), dengan drift level lambat. |
+| **Temporal Pattern Normalization** | Menggeser tiap transien secara acak (σ ±beberapa ms, total dibatasi) pada berkas yang grid onset-nya terlalu presisi, sehingga jarak antar-hit tidak lagi jatuh di satu kisi. Tempo per interval dibatasi 4% agar tidak terdengar sebagai ubahan pitch. Interpolasi Lanczos 12-tap dipakai, bukan linear, supaya pita atas ikut bergeser tanpa ikut meredup. Berkas yang sudah ireguler dibiarkan. |
 | **Dynamic Range Processing** | Ekspansi mikro-dinamis berbasis envelope follower 50 ms: transien dan decay mengikuti dinamika alami, bukan envelope rata. Besaran `k` menyesuaikan crest factor sumber. |
 | **Metadata Sanitization** | Menghapus seluruh tag kontainer (ID3v1/ID3v2, Xing, tag encoder dan penanda model) saat encode, lalu memeriksa ulang berkas keluaran dan membersihkan sisa tag bila ada. Langkah ini mencatat tag sumber yang dibuang. |
 | **Stereo Field Correction** | Membalik polaritas kanal bila korelasinya negatif, mengoreksi balance yang timpang, menjadikan side channel di bawah 120 Hz mono, dan menyesuaikan lebar stereo menuju korelasi target `0.55` — hanya bila citra stereo memang tidak wajar (korelasi > 0.90 atau < 0.30, atau kanal duplikat). |
 | **Phase Decorrelation** | Rantai 8 all-pass orde-1 dengan corner 150 Hz–12 kHz; tiap corner diayun LFO 0,1–0,5 Hz sebesar ±0,5 oktaf. Hubungan fase antar-frekuensi bergeser halus sehingga pola fase yang terlalu teratur pecah, tanpa mengubah magnitudo, RMS, atau keseimbangan tonal (respons magnitudo all-pass = 1). |
-| **Micro Time Warp** | Resampling halus dengan kurva sinus lambat bersiklus 8–12 s; kecepatan putar bergeser ±0,15–0,3% (sekitar 3–5 sen) dari nilai normal tanpa mengubah durasi atau jumlah sampel, dengan interpolasi kubik dan satu peta waktu untuk kedua kanal. Pergeseran pitch sekecil ini tidak terdengar fals, tetapi menurunkan sinkronisasi blok frame decoder watermark yang tersebar di seluruh pita frekuensi. |
-| **Sample-Rate Cycle** | Siklus sample rate non-kelipatan 44,1 → 48 → 40 → 44,1 kHz; tiap tahap antara diberi dither TPDF ±1 LSB lalu dikuantisasi ke 16-bit, sehingga residu kuantisasi internal tokenizer/neural codec (EnCodec, DAC, dan sejenisnya) diacak ulang di luar grid aslinya. Durasi dan jumlah sampel tetap. Tahap antara yang Nyquist-nya di bawah bandwidth efektif sumber ditambah margin 250 Hz dilewati otomatis, jadi sumber fullband memakai 44,1 → 48 → 44,1 kHz, sedangkan sumber berband sampai sekitar 19,7 kHz masih melewati tahap 40 kHz. Siklus tidak memotong pita yang sudah ada dan tidak memicu pengisian HF. |
+| **Micro Time Warp** | Resampling halus dengan kurva sinus lambat bersiklus 8–12 s; kecepatan putar bergeser ±0,15–0,3% (sekitar 3–5 sen) dari nilai normal tanpa mengubah durasi atau jumlah sampel, dengan interpolasi sinc Lanczos 12-tap dan satu peta waktu untuk kedua kanal. Pergeseran pitch sekecil ini tidak terdengar fals, tetapi menurunkan sinkronisasi blok frame decoder watermark yang tersebar di seluruh pita frekuensi. |
+| **Sample-Rate Cycle** | Siklus sample rate non-kelipatan 44,1 → 48 → 40 → 44,1 kHz; tiap tahap antara diberi dither TPDF ±1 LSB lalu dikuantisasi ke 16-bit, sehingga residu kuantisasi internal tokenizer/neural codec (EnCodec, DAC, dan sejenisnya) diacak ulang di luar grid aslinya. Resampler memakai kernel Kaiser beta 10 dengan padding garis supaya anti-alias lebih tajam dan tepi tidak berderak. Durasi dan jumlah sampel tetap. Tahap antara yang Nyquist-nya di bawah bandwidth efektif sumber ditambah margin 250 Hz dilewati otomatis, jadi sumber fullband memakai 44,1 → 48 → 44,1 kHz, sedangkan sumber berband sampai sekitar 19,7 kHz masih melewati tahap 40 kHz. Siklus tidak memotong pita yang sudah ada dan tidak memicu pengisian HF. |
 
 Di luar delapan fitur itu ada perawatan kecil yang otomatis: pembuangan DC offset
-dan rumble di bawah 22 Hz, penurunan level bila true peak di atas target,
-normalisasi true peak akhir ke `--peak` (default `-1.0 dBTP`), dan pengaman hard
-clip.
+dan rumble di bawah 22 Hz, rekonstruksi puncak yang clip (jembatan Hermite dari
+nilai dan slope tetangga yang belum clip, bukan hard clip), penurunan level bila
+true peak di atas target, normalisasi true peak akhir ke `--peak` (default
+`-1.0 dBTP`), pengaman hard clip, dan dither TPDF sebelum penulisan 16-bit.
+
+### Quality gate
+
+Setiap tahap diukur sebelum dan sesudah dijalankan: bandwidth, level 1/3 oktaf
+beberapa band, RMS, loudness, dan korelasi stereo. Kalau sebuah tahap menurunkan
+bandwidth lebih dari 900 Hz, menggeser satu band lebih dari 0,8 dB (6 dB untuk
+tahap modulasi waktu), atau melewati anggaran levelnya, sampel tahap itu dibuang
+dan dicatat sebagai `quality_guard` — bukan dikirim. Bisa dimatikan dengan
+`--no-guard` atau `quality_guard=False`.
+
+Berkas hasil juga dibandingkan dengan sumbernya setelah encode: deviasi band
+maksimum dan berbobot, delta RMS/loudness/korelasi, bandwidth sumber→hasil, dan
+korelasi envelope 7–16 kHz. Blok `quality` itu ikut di JSON dan dicetak di
+laporan, jadi biaya kualitasnya terlihat, bukan diasumsikan.
+
 
 ## Tiga profil format ekspor
 
@@ -182,9 +215,9 @@ Format dipilih di CLI (`--format`) atau di dropdown GUI. Semua profil memakai
 
 | Profil | Ekstensi | Encoding | Untuk |
 | --- | --- | --- | --- |
-| `mp3` | `.mp3` | MP3 CBR 320 kb/s / 44,1 kHz / stereo | Default. Distribusi lossy seperti yang benar-benar diunggah ke platform. |
+| `mp3` | `.mp3` | MP3 CBR 320 kb/s / 44,1 kHz / stereo penuh, kualitas algoritma LAME paling lambat (`compression_level 0`) | Default. Distribusi lossy seperti yang benar-benar diunggah ke platform. |
 | `wav24` | `.wav` | PCM 24-bit / 44,1 kHz | Master lossless. Kualitas penuh untuk diproses atau di-mastering lagi. |
-| `wav16` | `.wav` | PCM 16-bit / 44,1 kHz | Distribusi lossless, format WAV yang lazim dirilis. |
+| `wav16` | `.wav` | PCM 16-bit / 44,1 kHz dengan dither TPDF | Distribusi lossless, format WAV yang lazim dirilis. |
 
 Format default di CLI dan GUI adalah `mp3`: selalu CBR 320 kb/s, 44,1 kHz, dan
 dua kanal (stereo) — sumber mono direplikasi ke stereo. `wav24` dan `wav16`
@@ -214,6 +247,11 @@ lossy, dan `min(sr/2, 20 kHz)` untuk berkas lossless. Defisit sampai 3 kHz di
 bawah acuan dianggap rolloff alami dan tidak dihitung; severity baru tumbuh di
 atas itu. Karena itu ekspor ke bitrate lebih tinggi tidak otomatis dihukum
 sebagai lowpass, dan cutoff ringan tidak memicu pengisian harmonik sintetis.
+Kalau pengisian memang dijalankan, targetnya tidak pernah di bawah aturan
+lossless (20 kHz − zona bebas + margin = 17,25 kHz): sumber 192 kb/s punya
+baseline rendah, sedangkan berkas hasil diekspor 320 kb/s dengan baseline lebih
+tinggi, sehingga tanpa aturan ini temuan cutoff yang sama akan terbuka lagi
+pada berkas hasil.
 
 Verdict adalah ringkasan artefak permukaan yang terukur, bukan bukti asal-usul
 audio. Sebuah berkas bisa berskor `bersih` tetapi tetap dikenali sebagai
@@ -274,3 +312,15 @@ Temuan dari uji ini:
 Hasil ini berasal dari satu trek dan satu detektor luar; angka detektor pihak
 ketiga bisa berubah menurut versi layanan atau berkas. Jangan mengandalkan
 AIClean untuk membuat audio "undetected".
+
+Quality gate dan benchmark di repo ini menjaga **kualitas audio**, bukan
+menjamin label detektor: gate mencegah tahap yang menurunkan bandwidth atau
+keseimbangan tonal, dan benchmark mengukur jarak hasil terhadap ground truth
+(band deviation, korelasi envelope HF, loudness). Pada trek uji sintetis
+`tests/benchmark_quality.py`, pengisian HF hybrid menaikkan korelasi envelope
+12,5–16,5 kHz terhadap ground truth dari 0,27 (sebelum) menjadi 0,46 dan
+menurunkan LSD band itu dari 24,7 dB menjadi 5,45 dB, sambil menaikkan bandwidth
+dari 14,7 kHz ke 16,0 kHz dan menjaga deviasi band berbobot 0,55 dB. Cara
+waveshape lama mencapai LSD hampir sama (5,47 dB) tetapi korelasi envelope lebih
+rendah (0,45) dan skor AIClean lebih tinggi (70,6 vs 69,8). Angka detektor luar hanya bisa diketahui dengan
+menjalankan berkasnya di layanan tersebut.
