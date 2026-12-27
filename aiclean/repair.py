@@ -40,11 +40,13 @@ aman terhadap pita efektif sumber, sehingga tidak memotong isi yang sudah ada.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 from scipy import signal
 from scipy.ndimage import gaussian_filter1d, uniform_filter1d
 
-from . import audio, dsp, loudness, quality
+from . import audio, dsp, loudness, quality, variants
 from .analyze import (
     LOWPASS_FREE_HZ, LOSSLESS_REFERENCE_HZ, analyze, lowpass_reference_hz, onset_times,
     _find_tones,
@@ -62,6 +64,7 @@ DEFAULTS = {
     "extend": True,              # bagian dari spectral: isi HF untuk lowpass sumber berat
     "room_tone": True,           # bagian dari spectral: hilangkan senyap digital
     "quality_guard": True,       # batalkan tahap yang melewati anggaran kualitas
+    "gate_seconds": 30.0,        # jendela ukur gate; 0 = seluruh berkas
     "target_peak_db": -1.0,
     "stereo_target_corr": 0.55,
     "timing_jitter_ms": 15.0,
@@ -77,6 +80,7 @@ DEFAULTS = {
     "resample_bits": 16,
     "hf_method": "hybrid",       # hybrid | sbr | waveshape
     "hf_mix_db": -14.0,
+    "preset": "quality",         # quality | undetected
     "seed": 7,
 }
 
@@ -736,6 +740,7 @@ def repair(x: np.ndarray, sr: int, analysis: dict, **opts) -> tuple[np.ndarray, 
     o = dict(DEFAULTS)
     o.update({k: v for k, v in opts.items() if v is not None})
     rng = np.random.default_rng(int(o["seed"]))
+    gate_s = float(o.get("gate_seconds") or 0.0)
     m = analysis["metrics"]
     y = np.asarray(x, dtype=np.float64).copy()
     actions: list[dict] = []
@@ -774,12 +779,12 @@ def repair(x: np.ndarray, sr: int, analysis: dict, **opts) -> tuple[np.ndarray, 
               weighted_budget: float = quality.MAX_WEIGHTED_BAND_DB) -> None:
         """Run one stage behind the quality gate and revert it when it costs."""
         nonlocal y
-        before_m = quality.measure(y, sr) if o["quality_guard"] else None
+        before_m = quality.measure(y, sr, gate_s) if o["quality_guard"] else None
         out, note = fn(y)
         if not note:
             return
         if before_m is not None:
-            after_m = quality.measure(out, sr)
+            after_m = quality.measure(out, sr, gate_s)
             reasons = quality.gate(before_m, after_m, allow_corr=allow_corr,
                                    band_budget=band_budget,
                                    weighted_budget=weighted_budget)
@@ -819,14 +824,14 @@ def repair(x: np.ndarray, sr: int, analysis: dict, **opts) -> tuple[np.ndarray, 
     # spectral runs last so the resample cycle cannot move extended HF; its
     # HF refill answers only a heavy source lowpass, never a self-made cut.
     if o["spectral"]:
-        before_m = quality.measure(y, sr) if o["quality_guard"] else None
+        before_m = quality.measure(y, sr, gate_s) if o["quality_guard"] else None
         out, notes = _spectral(y, sr, analysis, rng, o)
         if notes:
             reasons = []
             if before_m is not None:
                 # the refill is *supposed* to lift the bands above the old
                 # cutoff, so only its bandwidth/RMS cost is gated
-                reasons = quality.gate(before_m, quality.measure(out, sr),
+                reasons = quality.gate(before_m, quality.measure(out, sr, gate_s),
                                        check_bands=False)
             if reasons:
                 actions.append(_action(
@@ -863,9 +868,32 @@ def repair_file(src: str, dst: str | None = None, out_format: str = audio.DEFAUL
     fmt = audio.FORMATS[out_format]
     dst = audio.output_path(src, dst, fmt["ext"])
 
+    preset = str(o.get("preset") or "quality")
+    take = variants.take(preset, 0) if preset in variants.PRESETS else None
+    if take is not None and preset != "quality":
+        # preset defaults only; explicit caller values still win
+        for key, val in (("warp_speed_min_pct", take["warp"][0]),
+                         ("warp_speed_max_pct", take["warp"][1])):
+            if key not in opts or opts[key] is None:
+                o[key] = val
+
     x, sr, info = audio.load(src)
     before = analyze(x, sr, info)
     y, actions = repair(x, sr, before, **o)
+
+    if take is not None and preset != "quality":
+        rng = np.random.default_rng(int(o["seed"]))
+        y, post_notes = variants.postprocess(y, sr, rng, take)
+        target = float(o["target_peak_db"])
+        tp = loudness.true_peak_db(y, sr)
+        if tp is not None and tp > target + 0.05:
+            y = y * 10.0 ** ((target - tp) / 20.0)
+            post_notes.append(f"true peak dikoreksi ke {target:+.1f} dBTP setelah "
+                              f"tahap preset")
+        actions.append(_action(
+            "preset", "preset " + preset, None, preset,
+            "; ".join(post_notes) + ". Profil ini mengejar kemiripan rekaman, "
+            "bukan angka artefak."))
 
     # ship it in a distribution format; the peak is re-checked afterwards
     # because interpolation overshoots by a few hundredths of a dB
@@ -911,8 +939,15 @@ def repair_file(src: str, dst: str | None = None, out_format: str = audio.DEFAUL
             detail += "; keluaran bersih tanpa tag"
         if leftovers:
             detail += f"; dibersihkan ulang: {', '.join(leftovers)}"
+        if take is not None and preset != "quality":
+            title = info.tags.get("title") or Path(src).stem
+            artist = info.tags.get("artist") or ""
+            variants.write_tags(dst, title, artist)
+            detail += "; tag minimal ditulis ulang (title"
+            detail += ", artist" if artist else ""
+            detail += ", date) tanpa encoder"
         actions.append(_action("metadata", "tag kontainer",
-                               len(src_tags), len(out_tags), detail + "."))
+                               len(src_tags), len(audio.probe(dst).tags), detail + "."))
 
     y2, sr2, info2 = audio.load(dst)
     after = analyze(y2, sr2, info2)

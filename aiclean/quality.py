@@ -96,8 +96,18 @@ def bandwidth_hz(x: np.ndarray, sr: int) -> float:
     return 0.0
 
 
-def measure(x: np.ndarray, sr: int) -> dict:
+def measure(x: np.ndarray, sr: int, max_s: float | None = None) -> dict:
+    """Measure a take.
+
+    ``max_s`` samples a window instead of the whole file: on long files the
+    quality gate does not need every second, and a 30 s window from 10% in
+    avoids the intro and outro. The final source-vs-output proof still measures
+    everything.
+    """
     x = np.asarray(x, dtype=np.float64)
+    if max_s and max_s > 0 and x.shape[0] > int(max_s * sr):
+        start = min(x.shape[0] - 1, int(0.10 * x.shape[0]))
+        x = x[start:start + int(max_s * sr)]
     mono = _mono(x)
     centres, levels = band_levels(x, sr)
     rms = float(np.sqrt(np.mean(mono ** 2))) if mono.size else 0.0

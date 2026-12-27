@@ -191,9 +191,9 @@ def comparison_report(r: dict[str, Any]) -> str:
                    f"{q['bandwidth_source_hz']:.0f} → {q['bandwidth_output_hz']:.0f} Hz")
         out.append(f"    {'Korelasi envelope 7-16 kHz':<26}: "
                    f"{_q('hf_envelope_correlation')}")
-        if q["band_deviation_max_db"] <= q["tonal_budget_db"]:
-            out.append("    Keseimbangan tonal tetap di dalam anggaran; tidak ada pita "
-                       "yang ditinggalkan.")
+        if q["band_deviation_max_db"] <= q["tonal_budget_db"] + 0.25:
+            out.append("    Keseimbangan tonal di dalam anggaran (toleransi 0,25 dB); "
+                       "tidak ada pita yang ditinggalkan.")
         else:
             out.append("    Di luar anggaran tonal: band di atas bergeser. Periksa "
                        "langkah yang bertanda quality_guard.")

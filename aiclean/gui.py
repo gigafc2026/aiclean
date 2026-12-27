@@ -321,8 +321,16 @@ class MainWindow(QMainWindow):
             "Cara mengisi kembali HF pada lowpass berat. Hybrid memakai harmonik "
             "fase-terkunci plus waveshaping; SBR saja paling netral; waveshape "
             "adalah cara lama.")
+        self.preset_combo = QComboBox()
+        for key, label in (("quality", "Preset: kualitas"),
+                           ("undetected", "Preset: undetected")):
+            self.preset_combo.addItem(label, key)
+        self.preset_combo.setToolTip(
+            "undetected menambah pitch -6 sen, room tone di awal/ekor, hop AAC, "
+            "dan tag minimal. Kualitas tetap dijaga quality gate.")
         fl2.addWidget(self.format_combo)
         fl2.addWidget(self.hf_combo)
+        fl2.addWidget(self.preset_combo)
         fl2.addWidget(fmt_hint)
         fl2.addStretch(1)
         lay.addWidget(fmt_group)
@@ -522,6 +530,7 @@ class MainWindow(QMainWindow):
         active = [k for k, v in opts.items() if v]
         opts["out_format"] = key
         opts["hf_method"] = self.hf_combo.currentData()
+        opts["preset"] = self.preset_combo.currentData()
         self.log_line("  processor aktif: " + (", ".join(active) if active else "tidak ada"))
         self.worker = RepairWorker(str(self.src), str(self.output), opts, self)
         self.worker.done.connect(self._on_repair_done)

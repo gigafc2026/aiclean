@@ -84,6 +84,7 @@ python -m aiclean repair lagu.mp3 --format wav24 --peak -2.0 --json laporan.json
 | `--peak DBTP` | Target true peak akhir (diukur dengan oversampling 4×, bukan peak per-sample), default `-1.0`. |
 | `--hf-method MODE` | Cara mengisi kembali HF pada lowpass berat: `hybrid` (default; SBR fase-terkunci + 30% waveshaping + 40% noise), `sbr`, atau `waveshape` (cara lama). |
 | `--no-guard` | Matikan quality gate; tahap yang menurunkan bandwidth/keseimbangan tonal tidak lagi dibatalkan. |
+| `--preset PROFIL` | `quality` (default; hanya rantai pembersih) atau `undetected` (resep terukur: pitch -6 sen varispeed, room tone pink -50 dBFS + lead 4 s/ekor 4 s, fade-in 1,5 s, shelf +0,8 dB, gerak makro ±0,8 dB; tanpa hop kodek). Kualitas tetap dijaga quality gate. |
 | `--json PATH` | Tulis hasil lengkap (sebelum, sesudah, daftar langkah, blok `quality`) sebagai JSON. |
 
 `--skip extend` hanya mematikan pengisian kembali HF di dalam processor
@@ -101,6 +102,72 @@ Contoh keluaran nama default:
 python -m aiclean repair input/lagu.mp3 --format mp3
 # → input/lagu.clean.mp3
 ```
+
+## Varian uji detektor
+
+Detektor pihak ketiga bereaksi pada satu hasil tertentu, jadi satu berkas hasil
+sering belum cukup untuk menyimpulkan apa pun. Preset `undetected` adalah satu
+resep tetap yang diukur menang (lihat tabel di bawah); perintah `variants`
+membuat beberapa berkas dengan seed berbeda untuk diuji sebagai batch:
+
+```bash
+python -m aiclean variants lagu.mp3 -o out/lagu --count 4 --json out/lagu/varian.json
+```
+
+Semua varian tetap MP3 CBR 320/44,1 kHz/stereo dengan tag title/artist/date
+tanpa encoder, dan tiap berkas diukur terhadap sumbernya (deviasi band, delta
+level, korelasi). Tiap varian dicetak sebagai baris `SIAP` begitu selesai, jadi
+varian pertama bisa langsung diuji tanpa menunggu batch. Pakai `--jobs 1` bila
+ingin urut satu per satu; `--jobs N` menjalankannya paralel (default min(4, inti-1)). Protokol uji: unggah tiap varian 3 kali ke detektor, catat
+median peluang AI, dan simpan di JSON yang sama; pertahankan arah parameter yang
+menurunkan median, bukan yang menang sekali. Lagu yang sudah bersih secara
+spektrum (tanpa lowpass/watermark/senyap) tetap mendapat rantai pembersih, dan
+varian realisme di atas adalah yang biasanya menggeser label.
+
+### Hasil pengukuran
+
+Satu trek Suno 192 kb/s, 3:12 (dikonfirmasi pemilik), satu detektor, Desember
+2026. Detektornya deterministik (3 unggahan identik), jadi satu unggahan per
+varian sah. Peluang AI: **95,25% asli → 77,98% resep final**.
+
+| Perlakuan | Peluang AI | Catatan |
+| --- | --- | --- |
+| Asli | 95,25% | Processed, ditebak Suno |
+| Resep final (preset `undetected`) | **77,98%** | Processed, ditebak Suno |
+| pitch -6 + room | 87,64% | tanpa shelf/makro |
+| struktur (intro/ekor 4 s + shelf + makro) | 80,91% | tanpa pitch |
+| + hop AAC 256 | 83,37% | kodek justru menaikkan |
+| saturasi + refleksi + pitch -11 | 89,42% | rantai analog merusak |
+| pitch -12 / +6 | 82,40% / 84,61% | -6 optimal |
+| potong ekor 8 s / 15 s | 85,82% / 86,10% | ending tegas merusak |
+| loudness -10 / -9 LUFS | 84,38% / 80,79% | limiter+clip |
+| buang intro 6 s / 10 s | 88,63% / 84,34% | intro bukan pemicu utama |
+| dosis naik / pitch -7 | 87,99% / 83,24% | dosis 0,8 dB dan -6 sen optimal |
+
+Semua perubahan setelah resep final menaikkan peluang, jadi preset tidak
+memutar variasi: satu resep, beberapa seed. Ini dari satu trek; pada trek lain
+arahnya bisa berbeda, dan tabel ini bukan bukti umum.
+
+Preset `undetected` juga bisa dipakai pada satu berkas:
+
+```bash
+python -m aiclean repair lagu.mp3 --preset undetected
+```
+
+Untuk mencari komponen mana yang benar-benar menggeser detektor, pakai preset
+`ablation`: tujuh varian yang memutar satu komponen per berkas (pembersihan
+dasar, room tone saja, pitch saja, hop AAC saja, dua kombinasi, dan satu varian
+struktural). Detektor yang deterministik cukup diuji sekali per varian; yang
+tidak deterministik tetap pakai median tiga kali.
+
+```bash
+python -m aiclean variants lagu.mp3 -o out/ablasi --preset ablation --count 7
+```
+
+Room tone pada preset ini sengaja dimasukkan ke seluruh lagu, bukan hanya
+intro/ekor: tanpa itu phase vocoder dan encode ulang membersihkan noise floor
+sampai frame tersepi terbaca mati. Levelnya -50 dBFS (sekitar 38 dB di bawah
+master keras), jadi hanya terasa sebagai "air" tipis, bukan desis.
 
 ## Menjalankan GUI
 
@@ -122,8 +189,9 @@ Alur di jendela:
 
 1. Pilih atau tarik berkas audio.
 2. Klik **Analisis** — dua kartu skor, tabel temuan, dan tabel metrik terisi.
-3. Centang processor yang ingin dipakai (semua aktif secara default) dan pilih
-   format di grup **FORMAT KELUARAN**.
+3. Centang processor yang ingin dipakai (semua aktif secara default), pilih
+   format di grup **FORMAT KELUARAN**, dan pilih **Preset** (`kualitas` atau
+   `undetected`).
 4. Klik **Bersihkan**, tentukan lokasi simpan; setelah selesai metrik berubah
    menjadi tabel **Sebelum / Sesudah / Δ** dan hasil bisa langsung dibuka
    foldernya.
@@ -166,6 +234,11 @@ Nilai yang diharapkan tersimpan di `tests/golden/processors.json`. Kalau
 perubahan processor memang disengaja, perbarui dengan
 `python tests/make_golden.py` dan sertakan diff JSON-nya di commit.
 
+`tests/test_variants.py` menjaga helper preset: pitch harus menggeser nada tanpa
+mengubah RMS atau citra stereo (durasi ikut ±0,5%); room tone harus menambah
+durasi persis dan mempertahankan bed sampai ujung; batch varian harus valid,
+bertag minimal, dan tetap di dalam anggaran tonal.
+
 ## Delapan fitur pemrosesan
 
 Setiap processor hanya bekerja kalau temuannya ada; kalau sinyal sudah wajar,
@@ -201,6 +274,11 @@ bandwidth lebih dari 900 Hz, menggeser satu band lebih dari 0,8 dB (6 dB untuk
 tahap modulasi waktu), atau melewati anggaran levelnya, sampel tahap itu dibuang
 dan dicatat sebagai `quality_guard` — bukan dikirim. Bisa dimatikan dengan
 `--no-guard` atau `quality_guard=False`.
+
+Gate mengukur jendela 30 detik mulai 10% durasi (`--gate-seconds`, `0` =
+seluruh berkas), bukan setiap detik: itu memotong sebagian besar waktu pada
+lagu panjang dengan selisih angka yang kecil. Laporan akhir terhadap sumber
+tetap mengukur seluruh berkas.
 
 Berkas hasil juga dibandingkan dengan sumbernya setelah encode: deviasi band
 maksimum dan berbobot, delta RMS/loudness/korelasi, bandwidth sumber→hasil, dan
@@ -322,5 +400,6 @@ keseimbangan tonal, dan benchmark mengukur jarak hasil terhadap ground truth
 menurunkan LSD band itu dari 24,7 dB menjadi 5,45 dB, sambil menaikkan bandwidth
 dari 14,7 kHz ke 16,0 kHz dan menjaga deviasi band berbobot 0,55 dB. Cara
 waveshape lama mencapai LSD hampir sama (5,47 dB) tetapi korelasi envelope lebih
-rendah (0,45) dan skor AIClean lebih tinggi (70,6 vs 69,8). Angka detektor luar hanya bisa diketahui dengan
-menjalankan berkasnya di layanan tersebut.
+rendah (0,45) dan skor AIClean lebih tinggi (70,6 vs 69,8).
+Angka detektor luar hanya bisa diketahui dengan menjalankan berkasnya di layanan
+tersebut.
