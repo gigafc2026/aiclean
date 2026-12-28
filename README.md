@@ -164,6 +164,31 @@ tidak deterministik tetap pakai median tiga kali.
 python -m aiclean variants lagu.mp3 -o out/ablasi --preset ablation --count 7
 ```
 
+### Remix stem (label Human)
+
+Pemisahan stem (demucs) lalu remix per-stem menyentuh isi, bukan permukaan, dan
+inilah yang menembus label **Human Made** — sesuatu yang tidak dicapai
+pemrosesan permukaan saja:
+
+```bash
+python -m demucs -n htdemucs lagu.mp3 -o out/stems
+python -m aiclean remix out/stems/htdemucs/lagu -o out/lagu.mp3 \
+    --vocals 4 --drums 3 --bass 3 --other 2 --vocal-reverb -6 \
+    --vocal-pitch -4 --mute-drums 90:12
+```
+
+Resep ini diukur pada dua trek Suno (satu detektor, Desember 2026):
+
+| Trek | Asli | Hasil remix |
+| --- | --- | --- |
+| Bayang-bayang di Balik Kejayaan | 95,25% | Human, 44,62% |
+| Titik | — | Human, 38,44% |
+
+Kualitas menurun dibanding master asli: reverb Schroeder basah dan retune vokal
+menimbulkan kesan "kuno", dan detektor justru menyukai karakter itu. Titik temu
+kualitas vs deteksi bergeser per trek, jadi uji dosis secara manual (reverb
+-6/-7/-8, retune -4/-5/-6) sebelum memakai berkasnya.
+
 Room tone pada preset ini sengaja dimasukkan ke seluruh lagu, bukan hanya
 intro/ekor: tanpa itu phase vocoder dan encode ulang membersihkan noise floor
 sampai frame tersepi terbaca mati. Levelnya -50 dBFS (sekitar 38 dB di bawah
