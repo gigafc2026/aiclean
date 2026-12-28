@@ -168,26 +168,56 @@ python -m aiclean variants lagu.mp3 -o out/ablasi --preset ablation --count 7
 
 Pemisahan stem (demucs) lalu remix per-stem menyentuh isi, bukan permukaan, dan
 inilah yang menembus label **Human Made** — sesuatu yang tidak dicapai
-pemrosesan permukaan saja:
+pemrosesan permukaan saja. Langkah untuk satu lagu:
+
+**1. Pasang separator sekali:**
+
+```bash
+python -m pip install torch torchaudio demucs
+```
+
+**2. Pisahkan jadi 4 stem** (model diunduh otomatis saat pertama dipakai):
 
 ```bash
 python -m demucs -n htdemucs lagu.mp3 -o out/stems
+```
+
+**3. Remix dengan resep yang sudah terukur**, lalu ekspor MP3 320:
+
+```bash
+# resep W2 — terukur Human 38,44% di "Titik"
 python -m aiclean remix out/stems/htdemucs/lagu -o out/lagu.mp3 \
     --vocals 4 --drums 3 --bass 3 --other 2 --vocal-reverb -6 \
     --vocal-pitch -4 --mute-drums 90:12
+
+# resep B5 — terukur Human 44,62% di "Bayang-bayang di Balik Kejayaan"
+# (retune lebih dalam; dipakai bila W2 masih terbaca Processed)
+python -m aiclean remix out/stems/htdemucs/lagu -o out/lagu.mp3 \
+    --vocals 4 --drums 2 --bass 3 --vocal-reverb -6 \
+    --vocal-pitch -8 --mute-drums 90:12
 ```
 
-Resep ini diukur pada dua trek Suno (satu detektor, Desember 2026):
+**4. Uji ke detektor dan setel dosis.** Detektor bisa deterministik dalam satu
+sesi tetapi bergeser antar hari, jadi selalu uji berkas asli dan hasil di sesi
+yang sama, lalu bandingkan **selisihnya**, bukan angka mutlak. Titik temu
+kualitas vs deteksi bergeser per trek; kenop yang diputar tipis-tipis:
 
-| Trek | Asli | Hasil remix |
-| --- | --- | --- |
-| Bayang-bayang di Balik Kejayaan | 95,25% | Human, 44,62% |
-| Titik | — | Human, 38,44% |
+- `--vocal-pitch` (sen; makin dalam makin "kuno" tapi makin sering Human),
+- `--vocal-reverb` (dB; makin kecil makin kering),
+- `--vocals --drums --bass --other` (dB; tebal musik),
+- `--mute-drums START:DUR[,START:DUR]` (breakdown),
+- `--room-level` (dB; hiss bed preset).
+
+Hasil terukur (satu detektor, Desember 2026):
+
+| Trek | Asli | Resep | Hasil |
+| --- | --- | --- | --- |
+| Bayang-bayang di Balik Kejayaan | 95,25% | B5 (retune -8) | Human, 44,62% |
+| Titik | — | W2 (retune -4) | Human, 38,44% |
 
 Kualitas menurun dibanding master asli: reverb Schroeder basah dan retune vokal
-menimbulkan kesan "kuno", dan detektor justru menyukai karakter itu. Titik temu
-kualitas vs deteksi bergeser per trek, jadi uji dosis secara manual (reverb
--6/-7/-8, retune -4/-5/-6) sebelum memakai berkasnya.
+menimbulkan kesan "kuno", dan detektor justru menyukai karakter itu. Kalau butuh
+kualitas penuh, jalurnya remix DAW sungguhan, bukan pemrosesan offline.
 
 Room tone pada preset ini sengaja dimasukkan ke seluruh lagu, bukan hanya
 intro/ekor: tanpa itu phase vocoder dan encode ulang membersihkan noise floor
