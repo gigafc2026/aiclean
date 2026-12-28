@@ -63,6 +63,7 @@ DEFAULTS = {
     "metadata": True,
     "extend": True,              # bagian dari spectral: isi HF untuk lowpass sumber berat
     "room_tone": True,           # bagian dari spectral: hilangkan senyap digital
+    "declip": True,              # bangun ulang puncak yang clip (hygiene)
     "quality_guard": True,       # batalkan tahap yang melewati anggaran kualitas
     "gate_seconds": 30.0,        # jendela ukur gate; 0 = seluruh berkas
     "target_peak_db": -1.0,
@@ -81,6 +82,7 @@ DEFAULTS = {
     "hf_method": "hybrid",       # hybrid | sbr | waveshape
     "hf_mix_db": -14.0,
     "preset": "quality",         # quality | undetected
+    "room_level": -50.0,         # bed pink preset undetected (dBFS)
     "seed": 7,
 }
 
@@ -754,7 +756,7 @@ def repair(x: np.ndarray, sr: int, analysis: dict, **opts) -> tuple[np.ndarray, 
             round(float(np.max(np.abs(y.mean(axis=0)))), 6),
             "DC dibuang + highpass 22 Hz untuk membuang rumble."))
 
-    if m["clip_ratio"] > 0.00005:
+    if o["declip"] and m["clip_ratio"] > 0.00005:
         rebuilt, runs = dsp.declip(y, sr)
         if runs:
             y = rebuilt
@@ -764,7 +766,7 @@ def repair(x: np.ndarray, sr: int, analysis: dict, **opts) -> tuple[np.ndarray, 
                 f"Hermite dari nilai dan slope tetangga yang belum clip: puncak "
                 f"bulat lagi, bukan persegi."))
 
-    ceiling = min(float(o["target_peak_db"]), -1.0)
+    ceiling = float(o["target_peak_db"])
     tp = loudness.true_peak_db(y, sr)
     if tp is not None and tp > ceiling:
         g = loudness.gain_to_true_peak(y, sr, ceiling)
@@ -882,6 +884,8 @@ def repair_file(src: str, dst: str | None = None, out_format: str = audio.DEFAUL
     y, actions = repair(x, sr, before, **o)
 
     if take is not None and preset != "quality":
+        take["peak"] = float(o["target_peak_db"])
+        take["room_level"] = float(o["room_level"])
         rng = np.random.default_rng(int(o["seed"]))
         y, post_notes = variants.postprocess(y, sr, rng, take)
         target = float(o["target_peak_db"])

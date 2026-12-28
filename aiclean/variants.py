@@ -131,6 +131,28 @@ TAKES: dict[str, list[dict]] = {
          "lead": 5.0, "tail": 5.0, "tilt_db": 0.6, "macro_db": 0.6,
          "aac": False, "fade_in": 1.8, "label": "pitch -7 dosis lain"},
     ],
+    # arrangement and space on top of the winning v1 recipe
+    "structure": [
+        {"cents": -6.0, "room": True, "warp": (0.15, 0.30),
+         "lead": 4.0, "tail": 4.0, "tilt_db": 0.8, "macro_db": 0.8,
+         "aac": False, "fade_in": 1.5, "label": "baseline 77,98"},
+        {"cents": -6.0, "room": True, "warp": (0.15, 0.30),
+         "lead": 4.0, "tail": 4.0, "tilt_db": 0.8, "macro_db": 0.8,
+         "aac": False, "fade_in": 1.5, "false_ending": True,
+         "label": "baseline + ending palsu"},
+        {"cents": -6.0, "room": True, "warp": (0.15, 0.30),
+         "lead": 4.0, "tail": 4.0, "tilt_db": 0.8, "macro_db": 0.8,
+         "aac": False, "fade_in": 1.5, "mid_cut_s": 20.0, "mid_start": 25.0,
+         "label": "baseline + potong tengah 20 s"},
+        {"cents": -6.0, "room": True, "warp": (0.15, 0.30),
+         "lead": 0.4, "tail": 4.0, "tilt_db": 0.8, "macro_db": 0.8,
+         "aac": False, "fade_in": 0.3, "cold_start": True, "cs_start": 8.0,
+         "label": "baseline + cold start downbeat"},
+        {"cents": -6.0, "room": True, "warp": (0.15, 0.30),
+         "lead": 4.0, "tail": 4.0, "tilt_db": 0.8, "macro_db": 0.8,
+         "aac": False, "fade_in": 1.5, "reverb_db": -24.0,
+         "label": "baseline + plate reverb"},
+    ],
 }
 
 PRESETS = tuple(TAKES)
@@ -251,11 +273,149 @@ def clip_ceiling(x: np.ndarray, sr: int, ceil_db: float = -0.3,
     return signal.resample_poly(up, 1, os, axis=0, window=("kaiser", 8.0))
 
 
+def _schroeder_reverb(x: np.ndarray, sr: int, mix_db: float,
+                      wet_lp_hz: float = 2500.0) -> np.ndarray:
+    """The comb reverb whose character the detector responded to."""
+    delays = (int(0.0297 * sr), int(0.0371 * sr), int(0.0411 * sr), int(0.0437 * sr))
+    gains = (0.78, 0.80, 0.82, 0.84)
+    mix = 10.0 ** (mix_db / 20.0)
+    wet = np.zeros_like(x)
+    for ch in range(x.shape[1]):
+        acc = np.zeros(x.shape[0])
+        for d, g in zip(delays, gains):
+            a = np.zeros(d + 1)
+            a[0], a[-1] = 1.0, -g
+            acc += signal.lfilter([1.0], a, x[:, ch])
+        for d, g in ((int(0.0050 * sr), 0.70), (int(0.0017 * sr), 0.70)):
+            b = np.zeros(d + 1)
+            a = np.zeros(d + 1)
+            b[0], b[-1] = -g, 1.0
+            a[0], a[-1] = 1.0, -g
+            acc = signal.lfilter(b, a, acc)
+        wet[:, ch] = acc
+    wet *= mix / max(1e-9, float(np.sqrt(np.mean(wet ** 2))))
+    sos = signal.butter(2, wet_lp_hz / (sr / 2.0), btype="lowpass", output="sos")
+    wet = signal.sosfiltfilt(sos, wet, axis=0)
+    return x + wet
+
+
+def reverb(x: np.ndarray, sr: int, mix_db: float = -24.0,
+           tail_s: float = 0.7, kind: str = "schroeder",
+           wet_lp_hz: float = 2500.0) -> np.ndarray:
+    """Reverb bus.
+
+    ``kind="schroeder"`` keeps the character that scored best against the
+    detector; ``kind="conv"`` is a natural convolution IR when only sound
+    quality matters.
+    """
+    if kind == "conv":
+        from scipy.signal import fftconvolve
+
+        n = x.shape[0]
+        ir_len = int(tail_s * sr)
+        t = np.arange(ir_len) / sr
+        rng = np.random.default_rng(20261227)
+        mix = 10.0 ** (mix_db / 20.0)
+        out = x.copy()
+        for ch in range(x.shape[1]):
+            ir = rng.standard_normal(ir_len)
+            ir *= np.exp(-t / 0.16) * (1.0 - np.exp(-t / 0.004))
+            sos = signal.butter(2, 4200.0 / (sr / 2.0), btype="lowpass", output="sos")
+            ir = signal.sosfiltfilt(sos, ir)
+            ir -= np.mean(ir)
+            ir /= max(1e-9, float(np.sqrt(np.sum(ir ** 2))))
+            out[:, ch] += fftconvolve(x[:, ch], ir, mode="full")[:n] * mix
+        return out
+    return _schroeder_reverb(x, sr, mix_db, wet_lp_hz)
+
+
+def false_ending(x: np.ndarray, sr: int, rng: np.random.Generator,
+                 frac: float = 0.70, gap_s: float = 0.6) -> np.ndarray:
+    """A short near-silence with a swell, at ``frac`` of the way through."""
+    idx = int(frac * x.shape[0])
+    gap = int(gap_s * sr)
+    bed = np.stack([dsp.pink_noise(gap, rng) for _ in range(x.shape[1])],
+                   axis=1) * 10.0 ** (-56.0 / 20.0)
+    fo = int(0.12 * sr)
+    left = x[:idx].copy()
+    left[-fo:] *= np.linspace(1.0, 0.0, fo)[:, None] ** 2
+    right = x[idx:].copy()
+    fi = int(0.25 * sr)
+    right[:fi] *= np.linspace(0.0, 1.0, fi)[:, None] ** 2
+    return np.concatenate([left, bed, right], axis=0)
+
+
+def mid_cut(x: np.ndarray, sr: int, start_s: float, dur_s: float,
+            xfade_s: float = 0.02) -> np.ndarray:
+    """Remove a beat-aligned section with a short equal-power crossfade."""
+    a = int(round(start_s * 4.0) / 4.0 * sr)
+    b = min(x.shape[0], a + int(dur_s * sr))
+    if b - a < int(0.2 * sr):
+        return x
+    ov = int(xfade_s * sr)
+    ramp = np.linspace(0.0, 1.0, ov)
+    left = x[:a].copy()
+    left[-ov:] *= (1.0 - ramp)[:, None]
+    right = x[b:].copy()
+    right[:ov] *= ramp[:, None]
+    return np.concatenate([left, right], axis=0)
+
+
+def cold_start(x: np.ndarray, sr: int, start_s: float = 6.0,
+               fade_s: float = 0.3) -> np.ndarray:
+    """Start on the first strong downbeat after ``start_s`` instead of the intro."""
+    env = dsp.envelope(x, sr, attack_ms=5.0, release_ms=30.0)
+    thr = 0.2
+    lo = int(start_s * sr)
+    idx = lo
+    while idx < env.size - sr and env[idx] < thr:
+        idx += 1
+    fi = int(fade_s * sr)
+    out = x[idx:].copy()
+    out[:fi] *= np.linspace(0.0, 1.0, fi)[:, None] ** 2
+    return out
+
+
+def match_lufs(x: np.ndarray, sr: int, target: float, ceil: float = -0.3,
+               mode: str = "limiter") -> np.ndarray:
+    """Push integrated loudness to ``target``.
+
+    ``mode="limiter"`` uses a smooth look-ahead limiter; ``mode="clip"`` applies
+    hard clipping like a mastering clipper, which keeps more of the waveform
+    shape (the smooth limiter changed the dynamics the detector keys on).
+    """
+    cur = loudness.integrate_loudness(x, sr)
+    if cur is None:
+        return x
+    if mode == "clip":
+        for _ in range(2):
+            x = x * 10.0 ** ((target - loudness.integrate_loudness(x, sr)) / 20.0)
+            x = np.clip(x, -0.999, 0.999)
+        return x
+    x = x * 10.0 ** ((target + 0.4 - cur) / 20.0)
+    x = limit(x, sr, ceil)
+    x = clip_ceiling(x, sr, ceil)
+    tp = loudness.true_peak_db(x, sr)
+    if tp is not None and tp > ceil:
+        x = x * 10.0 ** ((ceil - tp) / 20.0)
+    return x
+
+
 def postprocess(x: np.ndarray, sr: int, rng: np.random.Generator,
                 params: dict) -> tuple[np.ndarray, list[str]]:
     """Apply the realism chain of one take and describe what ran."""
     y = np.asarray(x, dtype=np.float64)
     notes: list[str] = []
+    if params.get("cold_start"):
+        y = cold_start(y, sr, float(params.get("cs_start", 6.0)))
+        notes.append(f"mulai di downbeat (intro dibuang)")
+    if params.get("mid_cut_s"):
+        y = mid_cut(y, sr, float(params.get("mid_start", 20.0)),
+                    float(params["mid_cut_s"]))
+        notes.append(f"{float(params['mid_cut_s']):.0f} s bagian tengah dipotong")
+    if params.get("false_ending"):
+        y = false_ending(y, sr, rng)
+        notes.append("ending palsu 0,6 s di 70%")
     if params.get("trim_start"):
         cut = int(float(params["trim_start"]) * sr)
         if y.shape[0] - cut > 5 * sr:
@@ -271,6 +431,9 @@ def postprocess(x: np.ndarray, sr: int, rng: np.random.Generator,
     if params.get("macro_db"):
         y = macro(y, sr, float(params["macro_db"]))
         notes.append(f"gerak gain makro ±{float(params['macro_db']):.1f} dB / 14 s")
+    if params.get("reverb_db"):
+        y = reverb(y, sr, float(params["reverb_db"]))
+        notes.append(f"plate reverb {float(params['reverb_db']):.0f} dB, ekor 0,7 s")
     if params.get("analogue"):
         y = analogue(y, sr)
         notes.append("saturasi harmonik genap 0,012, crosstalk -60 dB, "
@@ -289,7 +452,7 @@ def postprocess(x: np.ndarray, sr: int, rng: np.random.Generator,
                  tail_s=float(params.get("tail", 1.9)),
                  level_dbfs=float(params.get("room_level", -50.0)),
                  body_fade_s=float(params.get("end_fade", 0.9)))
-        y = y * loudness.gain_to_true_peak(y, sr, -1.0)
+        y = y * loudness.gain_to_true_peak(y, sr, float(params.get("peak", -1.0)))
         notes.append(f"room tone pink {float(params.get('room_level', -50.0)):.0f} "
                      f"dBFS di seluruh lagu, lead "
                      f"{float(params.get('lead', 0.9)):.1f} s + ekor fade "
@@ -298,18 +461,10 @@ def postprocess(x: np.ndarray, sr: int, rng: np.random.Generator,
         y = aac_hop(y, sr)
         notes.append("satu generasi AAC 256 kb/s sebelum MP3 320")
     if params.get("target_lufs"):
-        target = float(params["target_lufs"])
-        ceil = float(params.get("tp_ceiling", -1.0))
-        cur = loudness.integrate_loudness(y, sr)
-        if cur is not None:
-            y = y * 10.0 ** ((target + 0.4 - cur) / 20.0)
-        y = limit(y, sr, ceil)
-        y = clip_ceiling(y, sr, ceil)
-        tp = loudness.true_peak_db(y, sr)
-        if tp is not None and tp > ceil:
-            y = y * 10.0 ** ((ceil - tp) / 20.0)
-        notes.append(f"loudness diset ke {target:.1f} LUFS dengan limiter+clip "
-                     f"{ceil:+.1f} dBTP")
+        y = match_lufs(y, sr, float(params["target_lufs"]),
+                       float(params.get("tp_ceiling", -0.3)))
+        notes.append(f"loudness diset ke {float(params['target_lufs']):.1f} LUFS "
+                     f"dengan limiter+clip {float(params.get('tp_ceiling', -0.3)):+.1f} dBTP")
     return y, notes
 
 

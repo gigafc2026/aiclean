@@ -19,6 +19,7 @@ from .report import analysis_report, comparison_report
 from .repair import repair_file
 from .variants import PRESETS as PRESET_NAMES
 from .variants import build_variants
+from .remix import run_remix
 
 
 def _clean(payload):
@@ -96,6 +97,35 @@ def build_parser() -> argparse.ArgumentParser:
                    help="undetected (default) atau ablation (satu komponen per "
                         "varian) untuk mencari arah")
     v.add_argument("--json", metavar="PATH", help="tulis ringkasan varian sebagai JSON")
+
+    m = sub.add_parser("remix", help="pisahkan stem lalu remix dan bersihkan")
+    m.add_argument("stemdir", help="folder berisi vocals/drums/bass/other .wav")
+    m.add_argument("-o", "--output", metavar="PATH", required=True,
+                   help="berkas MP3 keluaran")
+    m.add_argument("--vocals", type=float, default=0.0, metavar="DB",
+                   help="gain vokal (dB)")
+    m.add_argument("--drums", type=float, default=0.0, metavar="DB")
+    m.add_argument("--bass", type=float, default=0.0, metavar="DB")
+    m.add_argument("--other", type=float, default=0.0, metavar="DB")
+    m.add_argument("--vocal-reverb", type=float, default=0.0, metavar="DB",
+                   help="wet reverb vokal (dB); 0 = mati")
+    m.add_argument("--vocal-pitch", type=float, default=0.0, metavar="CENTS",
+                   help="retune vokal (sen); 0 = mati")
+    m.add_argument("--mute-drums", metavar="START:DUR[,START:DUR]",
+                   help="breakdown: matikan drum per jendela, mis. 90:12,150:8")
+    m.add_argument("--mute-bass", action="store_true",
+                   help="ikut matikan bass saat breakdown")
+    m.add_argument("--lufs", type=float, default=0.0, metavar="LUFS",
+                   help="target loudness terintegrasi (limiter+clip, peak -0,3 dBTP); "
+                        "0 = biarkan normalisasi -1 dBTP")
+    m.add_argument("--hard-clip", action="store_true",
+                   help="pakai hard clip mastering (bukan limiter halus) untuk "
+                        "mendekati referensi giga-studio")
+    m.add_argument("--reverb-lp", type=float, default=2500.0, metavar="HZ",
+                   help="lowpass ekor reverb (Hz); makin rendah makin lembut "
+                        "(default 2500)")
+    m.add_argument("--room-level", type=float, default=-50.0, metavar="DB",
+                   help="level room tone preset (dBFS, default -50)")
     return p
 
 
@@ -176,6 +206,37 @@ def main(argv: list[str] | None = None) -> int:
                 json.dumps(_clean(result), indent=2, ensure_ascii=False),
                 encoding="utf-8")
             print(f"  JSON: {args.json}")
+        return 0
+
+    if args.command == "remix":
+        if not Path(args.stemdir).is_dir():
+            print(f"aiclean: folder stem tidak ditemukan: {args.stemdir}", file=sys.stderr)
+            return 2
+        mute = None
+        if args.mute_drums:
+            windows = []
+            for part in args.mute_drums.split(","):
+                p = part.split(":")
+                if len(p) != 2:
+                    print("aiclean: --mute-drums berformat START:DUR (mis. 90:12,150:8)",
+                          file=sys.stderr)
+                    return 2
+                windows.append((float(p[0]), float(p[1])))
+            mute = windows
+        gains = {"vocals": args.vocals, "drums": args.drums,
+                 "bass": args.bass, "other": args.other}
+        Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+        result = run_remix(args.stemdir, args.output, gains=gains,
+                           vocal_reverb_db=args.vocal_reverb,
+                           vocal_cents=args.vocal_pitch, mute_drums=mute,
+                           mute_bass=args.mute_bass, lufs=args.lufs,
+                           lufs_mode="clip" if args.hard_clip else "limiter",
+                           reverb_lp=args.reverb_lp, room_level=args.room_level)
+        print(f"  Remix    : {result['remix']}")
+        print(f"  Kualitas : deviasi band maks {result['quality']['band_deviation_max_db']:.2f} dB, "
+              f"berbobot {result['quality']['band_deviation_weighted_db']:.2f} dB, "
+              f"skor {result['after']['score']:.1f}")
+        print(f"  Keluaran : {result['output']}")
         return 0
 
     return 1

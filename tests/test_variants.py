@@ -155,6 +155,20 @@ def test_variants_cli_runs_end_to_end(tmp_path) -> None:
     assert Path(data["variants"][0]["file"]).is_file()
 
 
+def test_structure_helpers_preserve_validity() -> None:
+    x = F.base()
+    rng = np.random.default_rng(F.SEED)
+    y = variants.reverb(x, F.SR)
+    assert y.shape == x.shape and np.max(np.abs(y)) < 1.0
+    y = variants.false_ending(x, F.SR, rng)
+    assert y.shape[0] == x.shape[0] + int(0.6 * F.SR)
+    y = variants.mid_cut(x, F.SR, 1.0, 1.5)
+    assert y.shape[0] < x.shape[0]
+    y = variants.cold_start(x, F.SR, start_s=0.5, fade_s=0.1)
+    assert 0 < y.shape[0] < x.shape[0]
+    assert np.max(np.abs(y)) < 1.0
+
+
 def test_quality_measure_survives_silence() -> None:
     x = np.zeros((F.SR, 2))
     m = quality.measure(x, F.SR)
