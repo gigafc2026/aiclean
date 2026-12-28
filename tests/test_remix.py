@@ -14,11 +14,32 @@ from aiclean import audio, remix, variants
 def _stems(tmp_path) -> str:
     folder = tmp_path / "stems"
     folder.mkdir()
-    rng = np.random.default_rng(F.SEED)
     for key in remix.STEM_KEYS:
         audio.save(folder / f"{key}.wav", 0.5 * F.base(seed=11 + len(key)),
                    F.SR)
     return str(folder)
+
+
+def _two_stems(tmp_path) -> str:
+    folder = tmp_path / "stems2"
+    folder.mkdir()
+    audio.save(folder / "vocals.wav", 0.5 * F.base(seed=3), F.SR)
+    audio.save(folder / "no_vocals.wav", 0.5 * F.base(seed=5), F.SR)
+    return str(folder)
+
+
+def test_load_two_stems_maps_music(tmp_path) -> None:
+    stems = remix.load_stems(_two_stems(tmp_path))
+    assert set(stems) == {"vocals", "music"}
+
+
+def test_remix_two_stems_with_music_gain(tmp_path) -> None:
+    stems = remix.load_stems(_two_stems(tmp_path))
+    y = remix.remix_stems(stems, F.SR, np.random.default_rng(1),
+                          {"vocals": 4.0, "music": 2.0}, vocal_reverb_db=-6.0,
+                          vocal_cents=-4.0)
+    assert y.shape[0] == stems["vocals"].shape[0]
+    assert np.max(np.abs(y)) > 0
 
 
 def test_load_stems_finds_all_four(tmp_path) -> None:

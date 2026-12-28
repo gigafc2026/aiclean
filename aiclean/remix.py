@@ -25,17 +25,33 @@ STEM_KEYS = ("vocals", "drums", "bass", "other")
 
 
 def load_stems(folder: str) -> dict[str, np.ndarray]:
-    """Find and load the four stems under ``folder`` (any file ending *key*.wav)."""
+    """Load stems under ``folder``: 4 stems (vocals/drums/bass/other) or 2 stems
+    (vocals + no_vocals/music), whichever demucs produced."""
     root = Path(folder)
     stems: dict[str, np.ndarray] = {}
     files = list(root.rglob("*.wav")) if root.is_dir() else []
-    for key in STEM_KEYS:
-        match = next((f for f in files if f.stem.lower() == key), None)
-        if match is None:
-            match = next((f for f in files if key in f.stem.lower()), None)
-        if match is None:
-            raise FileNotFoundError(f"stem '{key}' tidak ditemukan di {folder}")
-        stems[key], _, _ = audio.load(match)
+
+    def find(*names: str):
+        for n in names:
+            hit = next((f for f in files if f.stem.lower() == n.lower()), None)
+            if hit:
+                return hit
+        return None
+
+    v = find("vocals")
+    if v is None:
+        raise FileNotFoundError(f"stem 'vocals' tidak ditemukan di {folder}")
+    stems["vocals"], _, _ = audio.load(v)
+    four = [find("drums"), find("bass"), find("other")]
+    if all(f is not None for f in four):
+        for key, f in zip(("drums", "bass", "other"), four):
+            stems[key], _, _ = audio.load(f)
+    else:
+        m = find("no_vocals", "music", "instrumental", "accompaniment")
+        if m is None:
+            raise FileNotFoundError(
+                f"stem musik (no_vocals/drums/bass/other) tidak ditemukan di {folder}")
+        stems["music"], _, _ = audio.load(m)
     n = min(s.shape[0] for s in stems.values())
     return {k: v[:n] for k, v in stems.items()}
 

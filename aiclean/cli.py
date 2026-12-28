@@ -107,6 +107,8 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--drums", type=float, default=0.0, metavar="DB")
     m.add_argument("--bass", type=float, default=0.0, metavar="DB")
     m.add_argument("--other", type=float, default=0.0, metavar="DB")
+    m.add_argument("--music", type=float, default=0.0, metavar="DB",
+                   help="gain musik untuk mode 2-stem (no_vocals)")
     m.add_argument("--vocal-reverb", type=float, default=0.0, metavar="DB",
                    help="wet reverb vokal (dB); 0 = mati")
     m.add_argument("--vocal-pitch", type=float, default=0.0, metavar="CENTS",
@@ -224,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
                 windows.append((float(p[0]), float(p[1])))
             mute = windows
         gains = {"vocals": args.vocals, "drums": args.drums,
-                 "bass": args.bass, "other": args.other}
+                 "bass": args.bass, "other": args.other, "music": args.music}
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
         result = run_remix(args.stemdir, args.output, gains=gains,
                            vocal_reverb_db=args.vocal_reverb,
